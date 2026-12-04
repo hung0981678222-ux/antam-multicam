@@ -1,0 +1,520 @@
+// An Tâm MultiCam — app quay nhiều góc, chạy trên trình duyệt, không cần máy chủ riêng.
+// Máy ↔ máy nối trực tiếp bằng WebRTC (PeerJS chỉ dùng để "giới thiệu" các máy với nhau).
+'use strict';
+const $ = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PREFIX = 'antam-mc1-';
+const PEER_OPTS = { debug: 1, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] } };
+const store = {
+  get(k, d = null) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function rid(n) { const a = 'abcdefghjkmnpqrstuvwxyz23456789'; return [...crypto.getRandomValues(new Uint8Array(n))].map(x => a[x % a.length]).join(''); }
+async function sha(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 32); }
+function stamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}h${p(d.getMinutes())}`; }
+const fmtT = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const fmtMB = b => b > 1e9 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(1) + ' MB';
+const safeName = s => String(s || 'cam').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[đĐ]/g, 'd').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'cam';
+function show(id) { document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id)); }
+let wakeLock = null;
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeLock) keepAwake(); });
+document.querySelectorAll('dialog [data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+
+// ---------- Kho video trên máy (IndexedDB) ----------
+const DB = (() => {
+  let p;
+  const db = () => p || (p = new Promise((ok, fail) => {
+    const r = indexedDB.open('antam-multicam', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('files', { keyPath: 'fid' }); r.result.createObjectStore('chunks'); };
+    r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error);
+  }));
+  async function run(name, mode, fn) {
+    const d = await db();
+    return new Promise((ok, fail) => {
+      const t = d.transaction(name, mode); const req = fn(t.objectStore(name));
+      t.oncomplete = () => ok(req && 'result' in req ? req.result : undefined);
+      t.onerror = () => fail(t.error); t.onabort = () => fail(t.error);
+    });
+  }
+  const range = fid => IDBKeyRange.bound(fid + '#', fid + '#￿');
+  const ck = (fid, i) => fid + '#' + String(i).padStart(7, '0');
+  return {
+    putFile: f => run('files', 'readwrite', s => s.put(f)),
+    getFile: fid => run('files', 'readonly', s => s.get(fid)),
+    files: () => run('files', 'readonly', s => s.getAll()),
+    putChunk: (fid, i, blob) => run('chunks', 'readwrite', s => s.put(blob, ck(fid, i))),
+    chunkKeys: fid => run('chunks', 'readonly', s => s.getAllKeys(range(fid))),
+    chunks: fid => run('chunks', 'readonly', s => s.getAll(range(fid))),
+    async del(fid) { await run('chunks', 'readwrite', s => s.delete(range(fid))); await run('files', 'readwrite', s => s.delete(fid)); },
+  };
+})();
+
+// ================= MÀN HÌNH CHÍNH =================
+const Home = {
+  show() {
+    show('s-home');
+    const rooms = store.get('rooms', []);
+    $('#rooms').innerHTML = rooms.length ? '<h2>Phòng quay của tôi (quản trị)</h2>' + rooms.map(r =>
+      `<div class="room"><b>Phòng ${esc(r.room.toUpperCase())}</b><a class="btn pri" href="#admin/${r.room}/${r.key}">Mở điều khiển</a></div>`).join('') : '';
+  },
+};
+$('#newroom').onclick = () => {
+  const room = rid(6), key = rid(20);
+  const rooms = store.get('rooms', []); rooms.unshift({ room, key, created: Date.now() }); store.set('rooms', rooms);
+  location.hash = `admin/${room}/${key}`;
+};
+
+// ================= MÁY QUAY =================
+const Cam = (() => {
+  let room, H, camId, peer, conn, trusted = false, stream, rec, offset = 0, bestRtt = 1e9;
+  let state = 'idle', session = '', recStart = 0, tick, retry, lastFile = '', thumbTimer = 0;
+  const files = new Map(); let pumping = false;
+  const ctlId = () => PREFIX + room + '-ctl';
+  const name = () => $('#c-name').value.trim() || 'Máy quay';
+
+  function setup(r, h) {
+    room = r; H = h; show('s-cam');
+    $('#camroom').textContent = 'Phòng ' + room.toUpperCase();
+    for (const k of ['name', 'lens', 'res', 'orient']) { const v = store.get('c_' + k); if (v) $('#c-' + k).value = v; }
+    camId = store.get('camid_' + room) || rid(8); store.set('camid_' + room, camId);
+  }
+
+  async function openCamera() {
+    const [w, h] = $('#c-res').value.split('x').map(Number);
+    const portrait = $('#c-orient').value === 'portrait';
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: $('#c-lens').value }, width: { ideal: portrait ? h : w }, height: { ideal: portrait ? w : h }, frameRate: { ideal: 30 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    $('#c-video').srcObject = stream;
+  }
+  const info = () => { if (!stream) return ''; const s = stream.getVideoTracks()[0].getSettings(); return `${s.width}×${s.height} · ${$('#c-lens').value === 'user' ? 'cam trước' : 'cam sau'}`; };
+
+  $('#c-go').onclick = async () => {
+    $('#c-err').textContent = '';
+    if (!$('#c-name').value.trim()) { $('#c-err').textContent = 'Nhập tên góc quay trước.'; return; }
+    for (const k of ['name', 'lens', 'res', 'orient']) store.set('c_' + k, $('#c-' + k).value);
+    try { await openCamera(); }
+    catch (e) { $('#c-err').textContent = 'Không mở được camera: ' + e.message + '. Vào Cài đặt → Safari → Camera/Micro → Cho phép.'; return; }
+    $('#c-title').textContent = name();
+    show('s-live'); keepAwake(); connect();
+    if (!thumbTimer) thumbTimer = setInterval(sendThumb, 2000);
+  };
+  $('#c-back').onclick = () => { if (state !== 'idle') return alert('Đang quay, không đổi được.'); show('s-cam'); };
+  window.addEventListener('beforeunload', e => { if (state === 'recording' || [...files.values()].length) { e.preventDefault(); e.returnValue = ''; } });
+
+  function setConn(t, ok) { const b = $('#c-conn'); b.textContent = t; b.className = 'badge ' + (ok ? 'ok' : 'bad'); }
+  function setState(s) {
+    state = s;
+    const p = $('#c-state'); p.className = 'pill ' + s;
+    p.textContent = { idle: 'Chờ lệnh', armed: 'Chuẩn bị…', recording: '● ĐANG QUAY' }[s] || s;
+    $('#c-flash').classList.toggle('on', s === 'recording');
+    sendStatus();
+  }
+  function msg(t) { $('#c-msg').textContent = t; }
+  function send(m) { if (conn && conn.open) try { conn.send(m); } catch {} }
+  function pendingBytes() { let n = 0; for (const f of files.values()) for (let i = f.sent + 1; i < f.chunks.length; i++) n += f.chunks[i].size; return n; }
+  function sendStatus() { if (trusted) send({ t: 'status', state, since: state === 'recording' ? recStart : null, info: info(), name: name(), pending: pendingBytes(), lastFile }); }
+
+  // --- Kết nối tới máy điều khiển, tự thử lại khi rớt ---
+  function later(ms = 3000) { clearTimeout(retry); retry = setTimeout(tryConn, ms); }
+  function connect() {
+    if (peer && !peer.destroyed) return tryConn();
+    peer = new Peer(PREFIX + room + '-' + camId, PEER_OPTS);
+    peer.on('open', tryConn);
+    peer.on('error', e => {
+      if (e.type === 'peer-unavailable') { setConn('Chưa thấy máy điều khiển'); later(); }
+      else if (e.type === 'unavailable-id') { camId = rid(8); store.set('camid_' + room, camId); peer.destroy(); peer = null; setTimeout(connect, 1000); }
+      else { setConn('Mất mạng'); later(4000); }
+    });
+    peer.on('disconnected', () => { setConn('Mất mạng'); setTimeout(() => { try { peer.reconnect(); } catch {} }, 2000); });
+  }
+  function tryConn() {
+    if (conn && conn.open) return;
+    if (!peer || peer.disconnected || peer.destroyed) return later();
+    const c = peer.connect(ctlId(), { reliable: true, serialization: 'binary' });
+    conn = c;
+    c.on('open', () => { trusted = false; setConn('Đang xác thực…'); send({ t: 'hello', name: name(), info: info() }); });
+    c.on('data', m => onData(m).catch(console.error));
+    c.on('close', () => { if (conn === c) { trusted = false; setConn('Mất kết nối'); later(); } });
+    c.on('error', () => {});
+    later(8000); // nếu không mở được thì thử lại
+  }
+
+  async function onData(m) {
+    if (!m || !m.t) return;
+    if (m.t === 'auth') {
+      if (await sha(m.key || '') !== H) { setConn('Sai quyền quản trị'); try { conn.close(); } catch {} return; }
+      trusted = true; clearTimeout(retry); setConn('Đã kết nối ✓', true);
+      if (state === 'idle' && !files.size) msg('Sẵn sàng – chờ lệnh từ máy điều khiển.');
+      bestRtt = 1e9; for (let i = 0; i < 6; i++) { send({ t: 'ping', t0: Date.now() }); await sleep(120); }
+      for (const f of files.values()) { f.begun = false; f.sent = f.acked; f.endSent = false; }
+      sendStatus(); pump();
+      return;
+    }
+    if (!trusted) return;
+    switch (m.t) {
+      case 'pong': { const t1 = Date.now(), rtt = t1 - m.t0; if (rtt < bestRtt) { bestRtt = rtt; offset = m.t - (m.t0 + t1) / 2; } break; }
+      case 'start':
+        if (state !== 'idle') break;
+        session = m.session || stamp(); setState('armed');
+        setTimeout(startRec, Math.max(0, m.at - (Date.now() + offset)));
+        break;
+      case 'stop': stopRec(); break;
+      case 'config':
+        if (state !== 'idle') break;
+        for (const k of ['lens', 'res', 'orient']) if (m[k]) { $('#c-' + k).value = m[k]; store.set('c_' + k, m[k]); }
+        if (m.name) { $('#c-name').value = m.name; store.set('c_name', m.name); $('#c-title').textContent = m.name; }
+        try { await openCamera(); } catch (e) { msg('Đổi camera lỗi: ' + e.message); }
+        sendStatus(); break;
+      case 'ack': { const f = files.get(m.fid); if (f) f.acked = Math.max(f.acked, m.upto); break; }
+      case 'resend': { const f = files.get(m.fid); if (f) { f.sent = m.from - 1; f.acked = Math.min(f.acked, m.from - 1); f.endSent = false; pump(); } break; }
+      case 'saved': {
+        const f = files.get(m.fid); files.delete(m.fid);
+        if (f) { lastFile = `Đã gửi ${fmtMB(f.bytes)} về máy điều khiển`; msg('✔ ' + lastFile + '. Chờ lệnh tiếp.'); }
+        sendStatus(); break;
+      }
+    }
+  }
+
+  // --- Quay ---
+  function startRec() {
+    if (state !== 'armed') return;
+    const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
+    const mime = types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+    const wpx = Number($('#c-res').value.split('x')[0]);
+    rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: wpx >= 3840 ? 35e6 : wpx >= 1920 ? 10e6 : 5e6, audioBitsPerSecond: 160000 });
+    const f = { fid: camId + '-' + Date.now(), name: name(), session, ext, mime: rec.mimeType || 'video/' + ext, chunks: [], sent: -1, acked: -1, done: false, begun: false, endSent: false, bytes: 0 };
+    files.set(f.fid, f);
+    rec.ondataavailable = e => { if (e.data && e.data.size) { f.chunks.push(e.data); f.bytes += e.data.size; pump(); } };
+    rec.onstop = () => { f.done = true; pump(); };
+    rec.start(1000); // cứ mỗi giây gửi 1 mẩu về máy điều khiển ngay khi đang quay
+    recStart = Date.now() + offset;
+    setState('recording');
+    tick = setInterval(() => msg(`Đang quay ${fmtT(Date.now() + offset - recStart)} · chưa gửi ${fmtMB(pendingBytes())}`), 500);
+  }
+  function stopRec() {
+    clearInterval(tick);
+    if (state === 'armed') return setState('idle');
+    if (state !== 'recording') return;
+    try { rec.stop(); } catch {}
+    setState('idle');
+    msg('Đã dừng. Đang gửi phần còn lại về máy điều khiển…');
+  }
+
+  // --- Gửi video về máy điều khiển (gửi dần, rớt mạng thì gửi tiếp chỗ còn thiếu) ---
+  async function drain() { while (conn && conn.open && ((conn.dataChannel?.bufferedAmount || 0) > 2e6 || (conn.bufferSize || 0) > 8)) await sleep(30); }
+  async function pump() {
+    if (pumping) return; pumping = true;
+    try {
+      for (const f of files.values()) {
+        if (!conn || !conn.open || !trusted) break;
+        if (!f.begun) { send({ t: 'file-begin', fid: f.fid, name: f.name, session: f.session, ext: f.ext, mime: f.mime }); f.begun = true; }
+        while (f.sent < f.chunks.length - 1 && conn && conn.open) {
+          await drain();
+          const i = f.sent + 1, data = await f.chunks[i].arrayBuffer();
+          send({ t: 'chunk', fid: f.fid, i, data });
+          f.sent = i;
+        }
+        if (f.done && f.sent === f.chunks.length - 1 && !f.endSent && conn && conn.open) { send({ t: 'file-end', fid: f.fid, count: f.chunks.length, bytes: f.bytes }); f.endSent = true; }
+      }
+    } finally { pumping = false; }
+    if (state === 'idle' && files.size) msg(`Đang gửi về máy điều khiển… còn ${fmtMB(pendingBytes())}`);
+    sendStatus();
+  }
+
+  // --- Ảnh xem trước nhỏ để máy điều khiển canh góc ---
+  const cv = document.createElement('canvas');
+  function sendThumb() {
+    const v = $('#c-video');
+    if (!trusted || !conn || !conn.open || !v.videoWidth || (conn.dataChannel?.bufferedAmount || 0) > 3e5) return;
+    const w = 240, h = Math.round(w * v.videoHeight / v.videoWidth);
+    cv.width = w; cv.height = h; cv.getContext('2d').drawImage(v, 0, 0, w, h);
+    cv.toBlob(b => b && b.arrayBuffer().then(data => send({ t: 'thumb', data })), 'image/jpeg', 0.55);
+  }
+
+  return { setup };
+})();
+
+// ================= BÀN ĐIỀU KHIỂN =================
+const Ctl = (() => {
+  let room, key, H, peer, session = '';
+  const cams = new Map();          // máy quay điện thoại
+  const incoming = new Map();      // fid -> {have:Set, bytes, meta}
+  let desel = new Set(), aliases = {};
+  const base = () => location.origin + location.pathname;
+
+  async function open(r, k) {
+    room = r; key = k; H = await sha(k);
+    const rooms = store.get('rooms', []);
+    if (!rooms.some(x => x.room === r)) { rooms.unshift({ room: r, key: k, created: Date.now() }); store.set('rooms', rooms); }
+    desel = new Set(store.get('desel_' + room, [])); aliases = store.get('alias_' + room, {});
+    $('#s-wake').value = store.get('wake', 'máy ơi');
+    $('#k-room').textContent = `Phòng ${room.toUpperCase()} · bạn là quản trị`;
+    show('s-ctl'); keepAwake(); render(); renderFiles(); startPeer();
+  }
+
+  function net(t, ok) { const b = $('#k-net'); b.textContent = t; b.className = 'badge ' + (ok ? 'ok' : 'bad'); }
+  function startPeer() {
+    peer = new Peer(PREFIX + room + '-ctl', PEER_OPTS);
+    peer.on('open', () => net('Phòng đã mở', true));
+    peer.on('connection', c => c.on('open', () => onConn(c)));
+    peer.on('error', e => {
+      if (e.type === 'unavailable-id') { net('Có máy quản trị khác đang điều khiển'); peer.destroy(); setTimeout(startPeer, 5000); }
+      else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại'); }
+    });
+    peer.on('disconnected', () => { net('Mất mạng – đang nối lại'); setTimeout(() => { try { peer.reconnect(); } catch {} }, 2000); });
+  }
+
+  function onConn(c) {
+    const id = c.peer;
+    const cam = cams.get(id) || { id, name: 'Máy quay', state: 'idle', info: '', q: Promise.resolve() };
+    if (cam.conn && cam.conn !== c) try { cam.conn.close(); } catch {}
+    cam.conn = c; cam.online = true; cams.set(id, cam);
+    c.send({ t: 'auth', key });
+    c.on('data', m => {
+      if (!m || !m.t) return;
+      if (m.t.startsWith('file') || m.t === 'chunk') cam.q = cam.q.then(() => onFile(cam, m)).catch(console.error);
+      else onMsg(cam, m);
+    });
+    c.on('close', () => { if (cam.conn === c) { cam.online = false; render(); } });
+    render();
+  }
+
+  function onMsg(cam, m) {
+    switch (m.t) {
+      case 'hello': cam.name = m.name; cam.info = m.info; render(); break;
+      case 'ping': cam.conn.send({ t: 'pong', t0: m.t0, t: Date.now() }); break;
+      case 'status': Object.assign(cam, { state: m.state, since: m.since, info: m.info, name: m.name, pending: m.pending, lastFile: m.lastFile }); render(); break;
+      case 'thumb': {
+        if (cam.thumb) URL.revokeObjectURL(cam.thumb);
+        cam.thumb = URL.createObjectURL(new Blob([m.data], { type: 'image/jpeg' }));
+        const el = document.querySelector(`[data-thumb="${CSS.escape(cam.id)}"]`);
+        if (el) el.style.backgroundImage = `url(${cam.thumb})`;
+        break;
+      }
+    }
+  }
+
+  // --- Nhận video ---
+  async function onFile(cam, m) {
+    if (m.t === 'file-begin') {
+      let meta = await DB.getFile(m.fid);
+      if (!meta) { meta = { fid: m.fid, name: m.name, session: m.session, ext: m.ext, mime: m.mime, cam: cam.id, created: Date.now(), complete: false, bytes: 0, count: 0 }; await DB.putFile(meta); }
+      if (!incoming.has(m.fid)) {
+        const keys = await DB.chunkKeys(m.fid);
+        incoming.set(m.fid, { meta, have: new Set(keys.map(k => Number(String(k).split('#')[1]))), bytes: meta.bytes || 0 });
+      }
+      renderFiles();
+    } else if (m.t === 'chunk') {
+      const inc = incoming.get(m.fid); if (!inc) return;
+      if (!inc.have.has(m.i)) { await DB.putChunk(m.fid, m.i, new Blob([m.data])); inc.have.add(m.i); inc.bytes += m.data.byteLength; }
+      if (m.i % 15 === 0) { cam.conn.send({ t: 'ack', fid: m.fid, upto: contiguous(inc) }); renderFiles(true); }
+    } else if (m.t === 'file-end') {
+      const inc = incoming.get(m.fid); if (!inc) return;
+      let miss = -1; for (let i = 0; i < m.count; i++) if (!inc.have.has(i)) { miss = i; break; }
+      if (miss >= 0) { cam.conn.send({ t: 'resend', fid: m.fid, from: miss }); return; }
+      Object.assign(inc.meta, { complete: true, count: m.count, bytes: inc.bytes });
+      await DB.putFile(inc.meta);
+      incoming.delete(m.fid);
+      cam.conn.send({ t: 'saved', fid: m.fid });
+      renderFiles();
+    }
+  }
+  function contiguous(inc) { let i = -1; while (inc.have.has(i + 1)) i++; return i; }
+
+  let filesTimer = 0;
+  async function renderFiles(throttle) {
+    if (throttle && Date.now() - filesTimer < 1000) return; filesTimer = Date.now();
+    const list = (await DB.files()).sort((a, b) => b.created - a.created);
+    if (!list.length) { $('#k-files').innerHTML = '<div class="note">Chưa có video. Video từ các máy quay sẽ tự chuyển về đây trong lúc quay.</div>'; return; }
+    $('#k-files').innerHTML = list.map(f => {
+      const inc = incoming.get(f.fid);
+      const st = f.complete ? `✔ ${fmtMB(f.bytes)}` : inc ? `⏳ đang nhận ${fmtMB(inc.bytes)}…` : '⚠ chưa nhận đủ (máy quay sẽ gửi tiếp khi kết nối lại)';
+      return `<div class="file"><div class="fn"><b>${esc(f.name)}</b><small>${esc(f.session)} · ${st}</small></div>
+        ${f.complete ? `<button class="btn pri" data-share="${f.fid}">Lưu / Chia sẻ</button><button class="btn" data-dl="${f.fid}">Tải xuống</button>` : ''}
+        <button class="btn" data-del="${f.fid}">Xoá</button></div>`;
+    }).join('');
+  }
+  async function blobOf(fid) {
+    const meta = await DB.getFile(fid); const parts = await DB.chunks(fid);
+    return { meta, file: new File(parts, `${safeName(meta.session)}_${safeName(meta.name)}.${meta.ext}`, { type: meta.mime.split(';')[0] }) };
+  }
+  $('#k-files').addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.share) {
+      const { file } = await blobOf(b.dataset.share);
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch {} }
+      else download(file);
+    }
+    if (b.dataset.dl) download((await blobOf(b.dataset.dl)).file);
+    if (b.dataset.del && confirm('Xoá hẳn video này khỏi máy điều khiển? Không khôi phục được.')) { await DB.del(b.dataset.del); renderFiles(); }
+  });
+  function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+
+  // --- Danh sách máy & lệnh ---
+  const all = () => [...cams.values(), ...(window.BLE ? BLE.list.values() : [])];
+  const isSel = c => !desel.has(c.id);
+  const busy = c => c.state === 'recording' || c.state === 'armed';
+  const label = { idle: 'Sẵn sàng', armed: 'Chuẩn bị', recording: '● ĐANG QUAY', connecting: 'Đang kết nối', error: 'Lỗi' };
+
+  function render() {
+    const list = all();
+    $('#k-list').innerHTML = !list.length
+      ? '<div class="empty">Chưa có máy quay nào.<br>Bấm <b>📱 Mời máy quay</b> để thêm điện thoại, hoặc <b>＋ Máy Bluetooth</b> cho DJI / Sony / Insta360.</div>'
+      : list.map((c, i) => `
+      <div class="card ${isSel(c) ? 'sel' : ''} ${c.online ? '' : 'off'}">
+        <div class="thumb" data-pick="${esc(c.id)}" data-thumb="${esc(c.id)}" style="${c.thumb ? `background-image:url(${c.thumb})` : ''}">
+          <input type="checkbox" class="chk" ${isSel(c) ? 'checked' : ''} aria-label="Chọn ${esc(c.name)}" tabindex="-1">
+          <span class="t" data-since="${c.state === 'recording' && c.since ? c.since : ''}"></span>
+        </div>
+        <div class="cb">
+          <div class="cname"><span class="tag">${c.bt ? 'BT' : 'ĐT'} ${i + 1}</span><b>${esc(c.name)}</b>
+            <span class="pill ${c.online ? c.state : ''}">${c.online ? (label[c.state] || c.state) : 'Mất kết nối'}</span></div>
+          <div class="alias">Gọi: <i>“máy ${i + 1}”</i>${aliases[c.id] ? ` · <i>“${esc(aliases[c.id])}”</i>` : ''}</div>
+          <div class="meta">${esc(c.info)}${c.pending > 0 ? ` · chờ gửi ${fmtMB(c.pending)}` : ''}${c.lastFile ? ' · ' + esc(c.lastFile) : ''}${c.bt && c.log ? '<br>' + esc(c.log) : ''}</div>
+          <div class="acts">
+            <button class="btn" data-solo="${esc(c.id)}">${busy(c) ? '■ Dừng' : '● Quay'}</button>
+            <button class="btn" data-alias="${esc(c.id)}">🎙 Tên gọi</button>
+            ${c.bt ? `<button class="btn" data-rec="${esc(c.id)}">Nối lại</button><button class="btn" data-rm="${esc(c.id)}">Gỡ</button>`
+                   : `<button class="btn" data-flip="${esc(c.id)}">⟲ Đổi cam</button>`}
+          </div>
+        </div>
+      </div>`).join('');
+    const on = list.filter(c => c.online), s = on.filter(isSel), r = list.filter(c => c.state === 'recording');
+    $('#k-count').textContent = `Chọn ${s.length}/${on.length} máy${r.length ? ` · ${r.length} đang quay` : ''}`;
+    $('#k-start').disabled = !s.some(c => c.state === 'idle');
+    $('#k-stop').disabled = !s.some(busy);
+    tickClocks();
+  }
+  function tickClocks() { document.querySelectorAll('.thumb .t').forEach(el => { el.textContent = el.dataset.since ? '● ' + fmtT(Date.now() - Number(el.dataset.since)) : ''; }); }
+  setInterval(tickClocks, 500);
+
+  function command(action, list) {
+    if (!list.length) return;
+    if (action === 'start' && !all().some(busy)) session = `${stamp()}${$('#k-session').value.trim() ? '_' + $('#k-session').value.trim() : ''}`;
+    const at = Date.now() + 1200; // hẹn giờ để mọi máy bấm cùng lúc
+    for (const c of list) if (!c.bt && c.conn && c.conn.open) c.conn.send(action === 'start' ? { t: 'start', at, session } : { t: 'stop' });
+    const bt = list.filter(c => c.bt).map(c => c.id);
+    if (bt.length) BLE.command(action, bt, action === 'start' ? at : 0);
+    navigator.vibrate?.(60);
+  }
+  const startList = list => list.filter(c => c.online && c.state === 'idle');
+  const stopList = list => list.filter(busy);
+  $('#k-start').onclick = () => command('start', startList(all().filter(isSel)));
+  $('#k-stop').onclick = () => command('stop', stopList(all().filter(isSel)));
+
+  $('#k-list').addEventListener('click', e => {
+    const t = e.target.closest('[data-pick],[data-solo],[data-alias],[data-flip],[data-rec],[data-rm]'); if (!t) return;
+    const d = t.dataset, c = all().find(x => x.id === (d.pick || d.solo || d.alias || d.flip || d.rec || d.rm)); if (!c) return;
+    if (d.pick) { desel.has(c.id) ? desel.delete(c.id) : desel.add(c.id); store.set('desel_' + room, [...desel]); render(); }
+    if (d.solo) command(busy(c) ? 'stop' : 'start', [c]);
+    if (d.flip && c.conn) c.conn.send({ t: 'config', lens: (c.info || '').includes('trước') ? 'environment' : 'user' });
+    if (d.rec) BLE.reconnect(c.id);
+    if (d.rm) BLE.remove(c.id);
+    if (d.alias) {
+      if (!Voice.supported) return alert('Máy này không hỗ trợ nhận giọng nói. Trên iPhone dùng Safari; trên Android dùng Chrome.');
+      t.textContent = '🎙 Nói tên…';
+      Voice.once(text => {
+        const v = text.trim().replace(/[.!?]$/, '');
+        if (v) { aliases[c.id] = v; store.set('alias_' + room, aliases); }
+        render();
+      });
+    }
+  });
+
+  // --- Giọng nói ---
+  function parse(text) {
+    const N = Voice.norm, has = Voice.has;
+    let t = N(text);
+    const wake = N($('#s-wake').value);
+    if (wake.trim()) { const k = t.indexOf(wake); if (k < 0) return null; t = ' ' + t.slice(k + wake.length).trim() + ' '; }
+    t = t.replace(/ (tat ca|toan bo|het|ca hai|ca ba) /g, ' tatca ');
+    const action = ['dung', 'ngung', 'cat', 'tat', 'ket thuc', 'stop', 'thoi'].some(w => has(t, w)) ? 'stop'
+      : ['quay', 'bat dau', 'ghi hinh', 'record', 'action', 'bam may'].some(w => has(t, w)) ? 'start' : null;
+    if (!action) return null;
+    const list = all();
+    let targets;
+    if (has(t, 'tatca')) targets = list.filter(c => c.online);
+    else {
+      targets = list.filter((c, i) => {
+        const names = [`may ${i + 1}`, `goc ${i + 1}`, `so ${i + 1}`, `cam ${i + 1}`, aliases[c.id], c.name, N(c.name).trim().split(' ').slice(0, 2).join(' ')];
+        if (c.bt) names.push(c.type === 'dji' ? 'dji' : c.type === 'sony' ? 'sony' : 'insta');
+        return names.some(a => a && has(t, N(a).trim()));
+      });
+      if (!targets.length) targets = list.filter(c => c.online && isSel(c));
+    }
+    return { action, targets };
+  }
+  function onVoice(text) {
+    $('#k-heard').textContent = '“' + text + '”';
+    const r = parse(text);
+    if (!r) { $('#k-vres').textContent = ''; return; }
+    const go = r.action === 'start' ? startList(r.targets) : stopList(r.targets);
+    $('#k-vres').textContent = go.length ? `→ ${r.action === 'start' ? 'QUAY' : 'DỪNG'}: ${go.map(c => c.name).join(', ')}` : '→ không có máy nào cần đổi';
+    command(r.action, go);
+  }
+  Voice.onState((on, err) => {
+    $('#k-mic').classList.toggle('on', on); $('#k-voicebar').classList.toggle('on', on || !!err);
+    if (err) $('#k-heard').textContent = err;
+  });
+  $('#k-mic').onclick = () => {
+    if (!Voice.supported) return alert('Máy/trình duyệt này không hỗ trợ nhận giọng nói. iPhone: Safari. Android: Chrome.');
+    if (Voice.on) return Voice.stop();
+    $('#k-heard').textContent = `Nói “${$('#s-wake').value || ''} quay tất cả”…`;
+    Voice.start(onVoice);
+  };
+
+  // --- Hộp thoại ---
+  $('#k-invite').onclick = () => {
+    const link = `${base()}#cam/${room}/${H}`;
+    $('#d-camlink').textContent = link;
+    try { const q = qrcode(0, 'M'); q.addData(link); q.make(); $('#d-qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); } catch { $('#d-qr').textContent = ''; }
+    $('#d-share').onclick = () => navigator.share ? navigator.share({ title: 'Máy quay An Tâm', text: 'Mở link này để làm máy quay:', url: link }).catch(() => {}) : copy(link);
+    $('#d-copy').onclick = () => copy(link);
+    $('#d-invite').showModal();
+  };
+  $('#k-set').onclick = () => {
+    const link = `${base()}#admin/${room}/${key}`;
+    $('#s-adminlink').textContent = link;
+    $('#s-shareadmin').onclick = () => navigator.share ? navigator.share({ title: 'Quản trị MultiCam', url: link }).catch(() => {}) : copy(link);
+    $('#d-set').showModal();
+  };
+  $('#d-set').addEventListener('close', () => store.set('wake', $('#s-wake').value.trim()));
+  function copy(t) { navigator.clipboard?.writeText(t).then(() => alert('Đã sao chép link.')).catch(() => prompt('Sao chép link:', t)); }
+
+  // --- Bluetooth ---
+  for (const [k, t] of Object.entries(BLE.TYPES)) $('#bt-type').insertAdjacentHTML('beforeend', `<option value="${k}">${t.label}</option>`);
+  $('#k-bt').onclick = () => {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    $('#bt-note').innerHTML = BLE.supported ? 'Để máy quay gần điện thoại này (dưới 10 m).'
+      : ios ? 'Safari trên iPhone <b>không hỗ trợ Bluetooth</b>. Tải app <b>Bluefy</b> (miễn phí, App Store), mở link quản trị bằng Bluefy để điều khiển DJI / Sony / Insta360.'
+      : 'Trình duyệt này không hỗ trợ Bluetooth. Dùng Google Chrome.';
+    $('#bt-go').disabled = !BLE.supported;
+    $('#d-bt').showModal();
+  };
+  $('#bt-go').onclick = async () => {
+    try { await BLE.add($('#bt-type').value, $('#bt-all').checked); $('#d-bt').close(); }
+    catch (e) { if (e.name !== 'NotFoundError') $('#bt-note').textContent = 'Không thêm được: ' + e.message; }
+  };
+  BLE.onChange(render);
+  window.addEventListener('beforeunload', e => { if (incoming.size || all().some(busy)) { e.preventDefault(); e.returnValue = ''; } });
+
+  return { open, _parse: parse, _cams: cams, _render: render };
+})();
+
+// ================= ĐIỀU HƯỚNG =================
+function route() {
+  const [mode, room, secret] = location.hash.slice(1).split('/');
+  if (typeof Peer === 'undefined') { document.body.innerHTML = '<p style="padding:20px">Lần đầu mở app cần có mạng để tải. Kiểm tra 4G/Wi-Fi rồi mở lại.</p>'; return; }
+  if (mode === 'cam' && room && secret) return Cam.setup(room, secret);
+  if (mode === 'admin' && room && secret) return Ctl.open(room, secret);
+  Home.show();
+}
+window.addEventListener('hashchange', () => location.reload());
+route();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

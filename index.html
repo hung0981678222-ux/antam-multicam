@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#D2141E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MultiCam">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>An Tâm MultiCam</title>
+<style>
+  :root { --red:#D2141E; --cream:#FFF6EA; --ink:#1b1b1b; --line:#e8dccb; --ok:#1f9d55; --muted:#7a6f63; --warn:#f4b400; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; background:var(--cream); color:var(--ink); font:16px/1.45 -apple-system, system-ui, sans-serif; }
+  .screen { display:none; }
+  .screen.on { display:block; }
+  .wrap { max-width:980px; margin:0 auto; padding:calc(env(safe-area-inset-top) + 16px) 16px 140px; }
+  h1 { margin:0; color:var(--red); font-size:24px; }
+  h2 { font-size:18px; margin:24px 0 10px; }
+  .sub { color:var(--muted); font-size:14px; margin:4px 0 16px; }
+  .btn { padding:11px 14px; border-radius:12px; border:1px solid var(--line); background:#fff; color:var(--ink); font-size:15px; font-weight:600; cursor:pointer; }
+  .btn.pri { background:var(--red); color:#fff; border-color:var(--red); }
+  .btn.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .btn.full { width:100%; }
+  .btn:disabled { opacity:.4; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  label.f { display:block; font-size:14px; margin:14px 0 6px; color:var(--muted); }
+  input[type=text], input[type=password], select { width:100%; padding:12px; font-size:16px; border:1px solid var(--line); border-radius:12px; background:#fff; color:var(--ink); }
+  .room { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:10px; display:flex; gap:10px; align-items:center; }
+  .room b { flex:1; }
+  .note { font-size:13px; color:var(--muted); background:#fff; border:1px dashed var(--line); border-radius:12px; padding:10px 12px; margin:10px 0; }
+  .warn { color:#8a5a00; background:#fff7dd; border-color:#f4d27a; }
+
+  /* Bàn điều khiển */
+  .top { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+  .top h1 { flex:1; }
+  .badge { font-size:12px; font-weight:700; padding:3px 8px; border-radius:20px; background:#eee; white-space:nowrap; }
+  .badge.ok { background:#e3f4ea; color:var(--ok); }
+  .badge.bad { background:#ffd9d9; color:#a10f17; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:12px; }
+  .card { background:#fff; border:2px solid var(--line); border-radius:16px; overflow:hidden; }
+  .card.sel { border-color:var(--red); }
+  .card.off { opacity:.55; }
+  .thumb { aspect-ratio:16/9; background:#222 center/contain no-repeat; position:relative; cursor:pointer; }
+  .thumb .t { position:absolute; left:8px; bottom:6px; font:700 18px ui-monospace, monospace; color:#fff; text-shadow:0 1px 3px #000; }
+  .thumb .chk { position:absolute; right:8px; top:8px; width:26px; height:26px; accent-color:var(--red); }
+  .cb { padding:10px 12px; }
+  .cname { display:flex; align-items:center; gap:6px; }
+  .cname b { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:16px; }
+  .tag { font-size:10px; font-weight:800; padding:2px 6px; border-radius:6px; background:var(--ink); color:#fff; }
+  .pill { padding:3px 9px; border-radius:20px; font-size:12px; font-weight:700; background:#eee; white-space:nowrap; }
+  .pill.idle { background:#e3f4ea; color:var(--ok); }
+  .pill.recording { background:var(--red); color:#fff; animation:blink 1s infinite; }
+  .pill.armed, .pill.connecting { background:var(--warn); }
+  .pill.error { background:#ffd9d9; color:#a10f17; }
+  @keyframes blink { 50% { opacity:.55; } }
+  .meta { font-size:12.5px; color:var(--muted); margin-top:6px; min-height:18px; }
+  .alias { font-size:13px; margin-top:4px; }
+  .alias i { color:var(--red); font-style:normal; font-weight:700; }
+  .acts { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+  .acts .btn { flex:1; padding:8px 6px; font-size:13px; }
+  .empty { grid-column:1/-1; padding:30px 16px; text-align:center; color:var(--muted); background:#fff; border:2px dashed var(--line); border-radius:16px; }
+  .voicebar { background:#fff; border:1px solid var(--line); border-radius:14px; padding:10px 12px; margin-bottom:12px; font-size:14px; display:none; }
+  .voicebar.on { display:block; }
+  .voicebar .heard { font-weight:700; }
+  .voicebar .res { color:var(--ok); }
+  .files { display:flex; flex-direction:column; gap:8px; }
+  .file { background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .file .fn { flex:1; min-width:160px; font-size:14px; }
+  .file .fn small { display:block; color:var(--muted); }
+  .file .btn { padding:7px 10px; font-size:13px; }
+  .dock { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 16px calc(env(safe-area-inset-bottom) + 10px); z-index:5; }
+  .dock .in { max-width:980px; margin:0 auto; display:flex; gap:8px; align-items:center; }
+  .count { flex:1; font-size:13px; color:var(--muted); }
+  .big { padding:15px 22px; font-size:18px; font-weight:800; border:0; border-radius:14px; color:#fff; cursor:pointer; }
+  .go { background:var(--red); } .stop { background:var(--ink); }
+  .mic { width:54px; padding:15px 0; font-size:20px; border-radius:14px; border:2px solid var(--line); background:#fff; }
+  .mic.on { border-color:var(--red); background:#ffe9ea; animation:blink 1.4s infinite; }
+  .big:disabled { opacity:.35; }
+  dialog { border:0; border-radius:18px; padding:20px; width:min(440px, calc(100vw - 24px)); max-height:90vh; background:#fff; color:var(--ink); }
+  dialog::backdrop { background:#0009; }
+  dialog h3 { margin:0 0 10px; color:var(--red); }
+  dialog ol { padding-left:20px; font-size:14px; }
+  .qr { width:230px; height:230px; margin:6px auto; }
+  .qr svg { width:100%; height:100%; }
+  .link { font:600 12px ui-monospace, monospace; word-break:break-all; background:var(--cream); padding:8px; border-radius:8px; }
+
+  /* Máy quay */
+  #s-live { position:fixed; inset:0; background:#000; color:var(--cream); }
+  #s-live video { width:100%; height:100%; object-fit:contain; }
+  .bar { position:absolute; left:0; right:0; top:0; padding:calc(env(safe-area-inset-top) + 8px) 12px 10px; display:flex; gap:6px; align-items:center; background:linear-gradient(#000c,#0000); }
+  .bar b { flex:1; font-size:18px; }
+  .foot { position:absolute; left:0; right:0; bottom:0; padding:10px 12px calc(env(safe-area-inset-bottom) + 10px); background:linear-gradient(#0000,#000d); font-size:14px; }
+  .foot .btn { margin-top:8px; background:#333; color:#fff; border-color:#444; }
+  .flash { position:absolute; inset:0; border:6px solid var(--red); pointer-events:none; display:none; }
+  .flash.on { display:block; }
+</style>
+</head>
+<body>
+
+<!-- Màn hình chính -->
+<section class="screen" id="s-home"><div class="wrap">
+  <h1>🎬 An Tâm MultiCam</h1>
+  <p class="sub">Quay nhiều góc bằng nhiều điện thoại và máy quay, chỉ bấm 1 nút hoặc ra lệnh bằng giọng nói.</p>
+  <div id="rooms"></div>
+  <button class="btn pri full" id="newroom">＋ Tạo phòng quay mới (tôi là quản trị)</button>
+  <div class="note">Máy quay: mở <b>link máy quay</b> do quản trị gửi.<br>Quản trị: mở <b>link quản trị</b> (giữ bí mật) – máy nào có link này sẽ điều khiển được.</div>
+</div></section>
+
+<!-- Máy quay: cài đặt -->
+<section class="screen" id="s-cam"><div class="wrap">
+  <h1>📷 Máy quay</h1>
+  <p class="sub" id="camroom"></p>
+  <label class="f" for="c-name">Tên góc quay</label>
+  <input type="text" id="c-name" placeholder="Ví dụ: Góc 1 – Toàn cảnh">
+  <label class="f" for="c-lens">Ống kính</label>
+  <select id="c-lens"><option value="environment">Camera sau</option><option value="user">Camera trước (selfie)</option></select>
+  <label class="f" for="c-res">Chất lượng</label>
+  <select id="c-res"><option value="1920x1080">1080p (khuyên dùng)</option><option value="3840x2160">4K (file rất nặng)</option><option value="1280x720">720p (gửi nhanh)</option></select>
+  <label class="f" for="c-orient">Khung hình</label>
+  <select id="c-orient"><option value="portrait">Dọc 9:16 (TikTok/Reels)</option><option value="landscape">Ngang 16:9</option></select>
+  <button class="btn pri full" id="c-go" style="margin-top:20px">Bật máy quay & vào phòng</button>
+  <p id="c-err" style="color:#a10f17"></p>
+</div></section>
+
+<!-- Máy quay: đang chạy -->
+<section class="screen" id="s-live">
+  <video id="c-video" autoplay playsinline muted></video>
+  <div class="flash" id="c-flash"></div>
+  <div class="bar"><b id="c-title"></b><span class="badge" id="c-conn">Đang tìm</span><span class="pill" id="c-state">Chờ lệnh</span></div>
+  <div class="foot"><div id="c-msg">Đang kết nối tới máy điều khiển…</div><button class="btn" id="c-back">Đổi cài đặt</button></div>
+</section>
+
+<!-- Bàn điều khiển -->
+<section class="screen" id="s-ctl"><div class="wrap">
+  <div class="top"><h1>🎛 Điều khiển</h1><span class="badge" id="k-net">Đang kết nối</span></div>
+  <p class="sub" id="k-room"></p>
+  <div class="row">
+    <button class="btn pri" id="k-invite">📱 Mời máy quay</button>
+    <button class="btn" id="k-bt">＋ Máy Bluetooth</button>
+    <button class="btn" id="k-set">⚙ Cài đặt</button>
+  </div>
+  <div class="voicebar" id="k-voicebar">🎙 Nghe: <span class="heard" id="k-heard">…</span> <span class="res" id="k-vres"></span></div>
+  <div class="row"><input type="text" id="k-session" placeholder="Tên buổi quay (vd: Tap5-lam-vo-tacos)"></div>
+  <div class="grid" id="k-list"></div>
+  <h2>📥 Video đã nhận về máy này</h2>
+  <div class="files" id="k-files"></div>
+</div>
+<div class="dock"><div class="in">
+  <button class="mic" id="k-mic" aria-label="Bật/tắt điều khiển bằng giọng nói">🎙</button>
+  <div class="count" id="k-count"></div>
+  <button class="big go" id="k-start">● QUAY</button>
+  <button class="big stop" id="k-stop">■ DỪNG</button>
+</div></div>
+</section>
+
+<dialog id="d-invite">
+  <h3>Mời máy quay vào phòng</h3>
+  <div class="qr" id="d-qr"></div>
+  <div class="link" id="d-camlink"></div>
+  <div class="row" style="margin-top:8px"><button class="btn" id="d-share">Gửi link (Zalo, tin nhắn…)</button><button class="btn" id="d-copy">Sao chép</button></div>
+  <ol>
+    <li>Các máy ở gần nhau. Không có Wi-Fi: 1 máy bật <b>Điểm truy cập cá nhân</b> (4G), các máy khác bắt vào.</li>
+    <li>Máy quay quét mã / mở link bằng <b>Safari</b> → Chia sẻ → <b>Thêm vào MH chính</b> để dùng như app.</li>
+    <li>Đặt tên góc → Bật máy quay → cho phép Camera, Micro.</li>
+  </ol>
+  <button class="btn full" data-close>Xong</button>
+</dialog>
+
+<dialog id="d-set">
+  <h3>Cài đặt điều khiển</h3>
+  <label class="f" for="s-wake">Từ gọi trước lệnh giọng nói (để tránh bấm nhầm khi đang nói trong video)</label>
+  <input type="text" id="s-wake" placeholder="máy ơi">
+  <div class="note">Ví dụ lệnh: “<b>máy ơi quay</b>” (máy đang chọn) · “<b>máy ơi quay tất cả</b>” · “<b>máy ơi dừng góc 2</b>” · “<b>máy ơi quay máy chính và DJI</b>”. Tên gọi từng máy đặt bằng nút 🎙 trên từng ô.</div>
+  <label class="f">Link quản trị (ai có link này sẽ điều khiển được – chỉ gửi người tin cậy)</label>
+  <div class="link" id="s-adminlink"></div>
+  <div class="row" style="margin-top:8px"><button class="btn" id="s-shareadmin">Gửi link quản trị</button></div>
+  <button class="btn full pri" data-close>Lưu</button>
+</dialog>
+
+<dialog id="d-bt">
+  <h3>Thêm máy quay Bluetooth</h3>
+  <p class="note" id="bt-note"></p>
+  <label class="f" for="bt-type">Loại máy</label>
+  <select id="bt-type"></select>
+  <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bt-all"> Hiện mọi thiết bị (nếu không thấy máy)</label>
+  <div class="row" style="margin-top:14px"><button class="btn pri" id="bt-go">Tìm máy</button><button class="btn" data-close>Đóng</button></div>
+  <div class="note">DJI Action 5 Pro: lần đầu bấm ĐỒNG Ý trên màn hình máy.<br>Sony ZV-1: MENU → Bluetooth Rmt Ctrl: On → vào Pairing trên máy trước.<br>Insta360 X4: thử nghiệm.<br>DJI Osmo Nano: DJI chưa hỗ trợ.</div>
+</dialog>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="ble.js"></script>
+<script src="voice.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
