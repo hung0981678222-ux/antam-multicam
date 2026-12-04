@@ -78,6 +78,7 @@ const Cam = (() => {
     room = r; H = h; show('s-cam');
     $('#camroom').textContent = 'Phòng ' + room.toUpperCase();
     for (const k of ['name', 'lens', 'res', 'orient']) { const v = store.get('c_' + k); if (v) $('#c-' + k).value = v; }
+    listDevices();
     camId = store.get('camid_' + room) || rid(8); store.set('camid_' + room, camId);
     // Đã từng làm máy quay phòng này → tự bật camera và vào phòng luôn, không cần bấm.
     const returning = store.get('last') === `cam/${room}/${H}` && store.get('c_name');
@@ -86,22 +87,37 @@ const Cam = (() => {
   }
   $('#c-leave').onclick = () => { store.set('last', null); location.hash = ''; };
 
+  // Liệt kê mọi camera: camera trong máy + camera cắm USB (Insta360 X4, Sony ZV-1, DJI… ở chế độ webcam).
+  async function listDevices() {
+    try {
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const sel = $('#c-dev'), want = store.get('c_dev') || sel.value;
+      sel.innerHTML = '<option value="">Camera của máy này (theo ống kính ở trên)</option>' +
+        devs.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Camera ' + (i + 1))}</option>`).join('');
+      if ([...sel.options].some(o => o.value === want)) sel.value = want;
+    } catch {}
+  }
+  navigator.mediaDevices?.addEventListener?.('devicechange', listDevices);
+
   async function openCamera() {
     const [w, h] = $('#c-res').value.split('x').map(Number);
     const portrait = $('#c-orient').value === 'portrait';
+    const dev = $('#c-dev').value;
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: $('#c-lens').value }, width: { ideal: portrait ? h : w }, height: { ideal: portrait ? w : h }, frameRate: { ideal: 30 } },
+      video: dev ? { deviceId: { exact: dev }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }
+                 : { facingMode: { ideal: $('#c-lens').value }, width: { ideal: portrait ? h : w }, height: { ideal: portrait ? w : h }, frameRate: { ideal: 30 } },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     $('#c-video').srcObject = stream;
+    listDevices(); // sau khi cho phép camera mới đọc được tên thiết bị
   }
-  const info = () => { if (!stream) return ''; const s = stream.getVideoTracks()[0].getSettings(); return `${s.width}×${s.height} · ${$('#c-lens').value === 'user' ? 'cam trước' : 'cam sau'}`; };
+  const info = () => { if (!stream) return ''; const t = stream.getVideoTracks()[0], s = t.getSettings(); return `${s.width}×${s.height} · ${$('#c-dev').value ? (t.label || 'camera ngoài') : $('#c-lens').value === 'user' ? 'cam trước' : 'cam sau'}`; };
 
   $('#c-go').onclick = async () => {
     $('#c-err').textContent = '';
     if (!$('#c-name').value.trim()) { $('#c-err').textContent = 'Nhập tên góc quay trước.'; return; }
-    for (const k of ['name', 'lens', 'res', 'orient']) store.set('c_' + k, $('#c-' + k).value);
+    for (const k of ['name', 'lens', 'res', 'orient', 'dev']) store.set('c_' + k, $('#c-' + k).value);
     try { await openCamera(); }
     catch (e) { $('#c-err').textContent = 'Không mở được camera: ' + e.message + '. Vào Cài đặt → Safari → Camera/Micro → Cho phép.'; return; }
     $('#c-title').textContent = name();
