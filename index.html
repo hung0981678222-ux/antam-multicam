@@ -124,6 +124,7 @@
   <select id="c-orient"><option value="portrait">Dọc 9:16 (TikTok/Reels)</option><option value="landscape">Ngang 16:9</option></select>
   <button class="btn pri full" id="c-go" style="margin-top:20px">Bật máy quay & vào phòng</button>
   <p id="c-err" style="color:#a10f17"></p>
+  <button class="btn full" id="c-leave" style="margin-top:8px">Rời phòng này</button>
 </div></section>
 
 <!-- Máy quay: đang chạy -->
@@ -139,8 +140,7 @@
   <div class="top"><h1>🎛 Điều khiển</h1><span class="badge" id="k-net">Đang kết nối</span></div>
   <p class="sub" id="k-room"></p>
   <div class="row">
-    <button class="btn pri" id="k-invite">📱 Mời máy quay</button>
-    <button class="btn" id="k-bt">＋ Máy Bluetooth</button>
+    <button class="btn pri" id="k-invite">＋ Thêm máy</button>
     <button class="btn" id="k-set">⚙ Cài đặt</button>
   </div>
   <div class="voicebar" id="k-voicebar">🎙 Nghe: <span class="heard" id="k-heard">…</span> <span class="res" id="k-vres"></span></div>
@@ -158,15 +158,18 @@
 </section>
 
 <dialog id="d-invite">
-  <h3>Mời máy quay vào phòng</h3>
+  <h3>Thêm máy vào phòng</h3>
+  <h4 style="margin:6px 0">📱 Điện thoại / máy tính bảng</h4>
   <div class="qr" id="d-qr"></div>
   <div class="link" id="d-camlink"></div>
-  <div class="row" style="margin-top:8px"><button class="btn" id="d-share">Gửi link (Zalo, tin nhắn…)</button><button class="btn" id="d-copy">Sao chép</button></div>
-  <ol>
-    <li>Các máy ở gần nhau. Không có Wi-Fi: 1 máy bật <b>Điểm truy cập cá nhân</b> (4G), các máy khác bắt vào.</li>
-    <li>Máy quay quét mã / mở link bằng <b>Safari</b> → Chia sẻ → <b>Thêm vào MH chính</b> để dùng như app.</li>
-    <li>Đặt tên góc → Bật máy quay → cho phép Camera, Micro.</li>
-  </ol>
+  <div class="row" style="margin-top:8px"><button class="btn" id="d-share">Gửi link (Zalo…)</button><button class="btn" id="d-copy">Sao chép</button></div>
+  <p style="font-size:13px;margin:4px 0">Quét mã bằng Camera <b>1 lần duy nhất</b> → đặt tên góc → bật máy quay. Lần sau chỉ cần mở app là máy <b>tự vào phòng</b>. (Điện thoại không tìm được qua Bluetooth – trình duyệt không cho phép.)</p>
+  <h4 style="margin:16px 0 6px">🎥 Máy quay Bluetooth (DJI · Sony · Insta360)</h4>
+  <p class="note" id="bt-note"></p>
+  <label class="f" style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="bt-all"> Hiện mọi thiết bị (nếu không thấy máy)</label>
+  <button class="btn pri full" id="bt-go" style="margin-top:8px">🔍 Tìm máy đang bật Bluetooth</button>
+  <p style="font-size:12.5px;color:var(--muted)">Chạm vào máy trong danh sách để nối (lần đầu). DJI Action 5 Pro: bấm ĐỒNG Ý trên máy. Sony ZV-1: MENU → Bluetooth Rmt Ctrl: On → Pairing trước. Insta360 X4: thử nghiệm. Osmo Nano: DJI chưa hỗ trợ.</p>
+  <p style="font-size:12.5px;color:var(--muted)">Không có Wi-Fi: 1 máy bật <b>Điểm truy cập cá nhân</b>, các máy khác bắt vào.</p>
   <button class="btn full" data-close>Xong</button>
 </dialog>
 
@@ -179,21 +182,14 @@
   <div class="link" id="s-adminlink"></div>
   <div class="row" style="margin-top:8px"><button class="btn" id="s-shareadmin">Gửi link quản trị</button></div>
   <button class="btn full pri" data-close>Lưu</button>
+  <button class="btn full" id="s-leave" style="margin-top:8px">Rời phòng (về màn hình chính)</button>
 </dialog>
 
-<dialog id="d-bt">
-  <h3>Thêm máy quay Bluetooth</h3>
-  <p class="note" id="bt-note"></p>
-  <p style="font-size:14px;margin:0 0 6px">Bật Bluetooth / bật nguồn các máy quay, rồi bấm <b>Tìm máy</b>. App tự nhận ra DJI, Sony hay Insta360. Chạm vào máy trong danh sách để nối (lần đầu mỗi máy). Lặp lại cho từng máy.</p>
-  <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bt-all"> Hiện mọi thiết bị (nếu không thấy máy)</label>
-  <div class="row" style="margin-top:14px"><button class="btn pri" id="bt-go">🔍 Tìm máy</button><button class="btn" data-close>Đóng</button></div>
-  <div class="note">DJI Action 5 Pro: lần đầu bấm ĐỒNG Ý trên màn hình máy.<br>Sony ZV-1: MENU → Bluetooth Rmt Ctrl: On → vào Pairing trên máy trước.<br>Insta360 X4: thử nghiệm.<br>DJI Osmo Nano: DJI chưa hỗ trợ.</div>
-</dialog>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-<script src="ble.js?v=3"></script>
-<script src="voice.js?v=2"></script>
-<script src="app.js?v=3"></script>
+<script src="ble.js?v=4"></script>
+<script src="voice.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

@@ -79,7 +79,12 @@ const Cam = (() => {
     $('#camroom').textContent = 'Phòng ' + room.toUpperCase();
     for (const k of ['name', 'lens', 'res', 'orient']) { const v = store.get('c_' + k); if (v) $('#c-' + k).value = v; }
     camId = store.get('camid_' + room) || rid(8); store.set('camid_' + room, camId);
+    // Đã từng làm máy quay phòng này → tự bật camera và vào phòng luôn, không cần bấm.
+    const returning = store.get('last') === `cam/${room}/${H}` && store.get('c_name');
+    store.set('last', `cam/${room}/${H}`);
+    if (returning) $('#c-go').click();
   }
+  $('#c-leave').onclick = () => { store.set('last', null); location.hash = ''; };
 
   async function openCamera() {
     const [w, h] = $('#c-res').value.split('x').map(Number);
@@ -275,6 +280,8 @@ const Ctl = (() => {
     room = r; key = k; H = await sha(k);
     const rooms = store.get('rooms', []);
     if (!rooms.some(x => x.room === r)) { rooms.unshift({ room: r, key: k, created: Date.now() }); store.set('rooms', rooms); }
+    store.set('last', `admin/${room}/${key}`);
+    BLE.restore(); // tự nối lại các máy Bluetooth đã từng kết nối
     desel = new Set(store.get('desel_' + room, [])); aliases = store.get('alias_' + room, {});
     $('#s-wake').value = store.get('wake', 'máy ơi');
     $('#k-room').textContent = `Phòng ${room.toUpperCase()} · bạn là quản trị`;
@@ -499,8 +506,14 @@ const Ctl = (() => {
     try { const q = qrcode(0, 'M'); q.addData(link); q.make(); $('#d-qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); } catch { $('#d-qr').textContent = ''; }
     $('#d-share').onclick = () => navigator.share ? navigator.share({ title: 'Máy quay An Tâm', text: 'Mở link này để làm máy quay:', url: link }).catch(() => {}) : copy(link);
     $('#d-copy').onclick = () => copy(link);
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    $('#bt-note').innerHTML = BLE.supported ? 'Bật nguồn + Bluetooth các máy quay, để gần máy này (dưới 10 m), rồi bấm Tìm.'
+      : ios ? 'Safari trên iPhone <b>không có Bluetooth</b>. Muốn điều khiển DJI / Sony / Insta360: tải app <b>Bluefy</b> (miễn phí, App Store) và mở link quản trị bằng Bluefy.'
+      : 'Trình duyệt này không có Bluetooth. Dùng Google Chrome.';
+    $('#bt-go').disabled = !BLE.supported;
     $('#d-invite').showModal();
   };
+  $('#s-leave').onclick = () => { if (all().some(busy)) return alert('Đang quay, dừng trước đã.'); store.set('last', null); location.hash = ''; };
   $('#k-set').onclick = () => {
     const link = `${base()}#admin/${room}/${key}`;
     $('#s-adminlink').textContent = link;
@@ -511,20 +524,11 @@ const Ctl = (() => {
   function copy(t) { navigator.clipboard?.writeText(t).then(() => alert('Đã sao chép link.')).catch(() => prompt('Sao chép link:', t)); }
 
   // --- Bluetooth ---
-  $('#k-bt').onclick = () => {
-    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-    $('#bt-note').innerHTML = BLE.supported ? 'Để máy quay gần điện thoại này (dưới 10 m).'
-      : ios ? 'Safari trên iPhone <b>không hỗ trợ Bluetooth</b>. Tải app <b>Bluefy</b> (miễn phí, App Store), mở link quản trị bằng Bluefy để điều khiển DJI / Sony / Insta360.'
-      : 'Trình duyệt này không hỗ trợ Bluetooth. Dùng Google Chrome.';
-    $('#bt-go').disabled = !BLE.supported;
-    $('#d-bt').showModal();
-  };
   $('#bt-go').onclick = async () => {
-    try { await BLE.add(null, $('#bt-all').checked); $('#d-bt').close(); }
+    try { await BLE.add(null, $('#bt-all').checked); $('#d-invite').close(); }
     catch (e) { if (e.name !== 'NotFoundError') $('#bt-note').textContent = 'Không thêm được: ' + e.message; }
   };
   BLE.onChange(render);
-  BLE.restore(); // tự nối lại các máy Bluetooth đã từng kết nối
   window.addEventListener('beforeunload', e => { if (incoming.size || all().some(busy)) { e.preventDefault(); e.returnValue = ''; } });
 
   return { open, _parse: parse, _cams: cams, _render: render };
@@ -536,6 +540,9 @@ function route() {
   if (typeof Peer === 'undefined') { document.body.innerHTML = '<p style="padding:20px">Lần đầu mở app cần có mạng để tải. Kiểm tra 4G/Wi-Fi rồi mở lại.</p>'; return; }
   if (mode === 'cam' && room && secret) return Cam.setup(room, secret);
   if (mode === 'admin' && room && secret) return Ctl.open(room, secret);
+  // Mở app từ màn hình chính (không có link) → vào lại đúng phòng/vai trò lần trước.
+  const last = store.get('last');
+  if (last && /^(cam|admin)\/\w+\/\w+$/.test(last)) { location.replace('#' + last); return; }
   Home.show();
 }
 window.addEventListener('hashchange', () => location.reload());
