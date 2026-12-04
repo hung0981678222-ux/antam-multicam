@@ -90,9 +90,19 @@
     constructor(dev, log) { this.dev = dev; this.log = log; this.model = 'Sony'; this.recording = false; }
     async connect() {
       const srv = await (await this.dev.gatt.connect()).getPrimaryService(SONY_SVC);
-      this.w = await srv.getCharacteristic('8000ff01-ff00-ffff-ffff-ffffffffffff');
+      // Kênh lệnh của Sony là mã ngắn FF01 (dạng 0000ff01-0000-1000-8000-00805f9b34fb); dò theo mọi dạng cho chắc.
+      const find = async short => {
+        for (const id of [u16(short), `8000${short.toString(16)}-ff00-ffff-ffff-ffffffffffff`]) {
+          try { return await srv.getCharacteristic(id); } catch {}
+        }
+        const all = await srv.getCharacteristics();
+        const hit = all.find(c => c.uuid.includes(short.toString(16)));
+        if (hit) return hit;
+        throw new Error(`Không thấy kênh ${short.toString(16).toUpperCase()}. Máy có: ${all.map(c => c.uuid.slice(0, 8)).join(', ') || '(trống – bật Điều khiển từ xa Bluetooth trên máy ảnh)'}`);
+      };
+      this.w = await find(0xff01);
       try {
-        this.n = await srv.getCharacteristic('8000ff02-ff00-ffff-ffff-ffffffffffff');
+        this.n = await find(0xff02);
         this.n.addEventListener('characteristicvaluechanged', e => {
           const b = new Uint8Array(e.target.value.buffer);
           if (b[0] === 0x02 && b[1] === 0xD5) { this.recording = b[2] === 0x20; this.onState && this.onState(this.recording); }
