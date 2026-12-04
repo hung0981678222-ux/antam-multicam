@@ -1,9 +1,15 @@
 // An Tâm MultiCam — điều khiển bằng giọng nói tiếng Việt (Web Speech API, miễn phí).
-// Safari iPhone hay không báo "xong câu" → tự chốt câu khi im lặng ~0,8 giây.
+// iPhone: chế độ "nghe liên tục" của Safari hay hỏng → nghe từng câu rồi tự bật lại;
+// tự chốt câu khi im lặng ~0,8 giây; xin quyền micro trước.
 (() => {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let rec = null, on = false, onText = null, onceCb = null, onState = () => {}, onHear = () => {};
-  let handled = new Set(), settle = null, restarts = 0;
+  const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const MAC = !IOS && /Macintosh/.test(navigator.userAgent);
+  const CHROME = /Chrome\//.test(navigator.userAgent) && !/Edg\//.test(navigator.userAgent);
+  const STANDALONE = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  let rec = null, on = false, onText = null, onceCb = null;
+  let onState = () => {}, onHear = () => {}, onInfo = () => {};
+  let handled = new Set(), settle = null, fails = 0, gotAudio = false;
 
   const NUM = { mot: 1, hai: 2, ba: 3, bon: 4, tu: 4, nam: 5, sau: 6, bay: 7, tam: 8, chin: 9, muoi: 10 };
   function norm(s) {
@@ -21,17 +27,22 @@
     if (acted || final) handled.add(i);
   }
 
+  function fail(msg) { on = false; onceCb = null; try { rec && rec.abort(); } catch {} onState(false, msg); }
+
   function loop() {
     if (!SR) return;
     try { rec && rec.abort(); } catch {}
     handled = new Set();
     const r = rec = new SR();
     r.lang = 'vi-VN';
-    r.continuous = true;
+    r.continuous = !IOS;
     r.interimResults = true;
     r.maxAlternatives = 1;
-    r.onstart = () => { restarts = 0; onState(true); };
+    r.onstart = () => { onState(true); if (!gotAudio) onInfo('Đang bật micro…'); };
+    r.onaudiostart = () => { gotAudio = true; fails = 0; onInfo('🎙 Micro đã bật – hãy nói'); };
+    r.onspeechstart = () => onInfo('👂 Đang nghe giọng…');
     r.onresult = e => {
+      fails = 0;
       clearTimeout(settle);
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const text = e.results[i][0].transcript;
@@ -41,34 +52,68 @@
       }
     };
     r.onerror = e => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // im lặng → tự nghe lại
       const why = {
-        'not-allowed': 'Chưa cho phép micro / nhận giọng nói. iPhone: Cài đặt → Safari → Micro → Cho phép; và Cài đặt → Siri → bật "Đọc chính tả".',
-        'service-not-allowed': 'Máy chưa bật nhận giọng nói. iPhone: Cài đặt → Chung → Bàn phím → bật "Đọc chính tả".',
+        'not-allowed': MAC
+          ? `Chưa cho phép micro. Bấm biểu tượng 🔒/micro bên trái thanh địa chỉ → Micro: Cho phép. Và: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Micro → bật ${CHROME ? 'Google Chrome' : 'Safari'}${CHROME ? '' : '; mục Nhận dạng lời nói → bật Safari'}. Rồi tải lại trang.`
+          : 'Chưa cho phép micro / nhận giọng nói. iPhone: Cài đặt → Safari → Micro → Cho phép; Cài đặt → Quyền riêng tư → Nhận dạng giọng nói → bật Safari.',
+        'service-not-allowed': MAC
+          ? 'Mac chưa bật nhận giọng nói. Cài đặt hệ thống → Bàn phím → Đọc chính tả: Bật (Safari cần mục này). Hoặc dùng Google Chrome.'
+          : STANDALONE
+          ? 'Mở app từ màn hình chính thì iPhone chặn nhận giọng nói. Hãy mở link quản trị bằng Safari (tab thường).'
+          : 'Máy chưa bật nhận giọng nói. iPhone: Cài đặt → Chung → Bàn phím → bật "Đọc chính tả", và bật Siri.',
         'network': 'Nhận giọng nói cần mạng (4G/Wi-Fi có internet).',
-        'audio-capture': 'Không mở được micro (app khác đang dùng?).',
-        'language-not-supported': 'Máy chưa hỗ trợ nhận tiếng Việt.',
+        'audio-capture': 'Không mở được micro (app khác đang dùng micro?).',
+        'language-not-supported': 'Máy chưa hỗ trợ nhận tiếng Việt. Cài đặt → Chung → Bàn phím → thêm bàn phím Tiếng Việt.',
       }[e.error];
-      if (why) { on = false; onceCb = null; onState(false, why); }
+      fail((why || 'Lỗi nhận giọng nói') + ` [${e.error}]`);
+      if (e.error === 'not-allowed') askMic(); // hiện hộp hỏi quyền micro, lần bấm 🎙 sau sẽ chạy
     };
-    // Trình duyệt tự ngắt sau một lúc → tự bật lại khi còn đang nghe.
+    // Hết câu / trình duyệt tự ngắt → bật lại khi còn đang nghe.
     r.onend = () => {
       if (r !== rec) return;
-      if (on || onceCb) {
-        if (++restarts > 6) { on = false; onceCb = null; onState(false, 'Micro bị ngắt. Bấm 🎙 để nghe lại.'); return; }
-        setTimeout(loop, 250);
-      } else onState(false);
+      clearTimeout(settle);
+      if (!(on || onceCb)) return onState(false);
+      if (!gotAudio && ++fails > 3) {
+        return fail(STANDALONE
+          ? 'Micro không bật được khi mở app từ màn hình chính. Hãy mở link quản trị bằng Safari (tab thường).'
+          : MAC ? 'Micro không bật được. Kiểm tra: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Micro → bật trình duyệt; và cho phép micro ở thanh địa chỉ.'
+          : 'Micro không bật được. Kiểm tra: Cài đặt → Safari → Micro → Cho phép; bật "Đọc chính tả"; tắt chế độ Nguồn điện thấp.');
+      }
+      setTimeout(loop, IOS ? 150 : 250);
     };
-    try { r.start(); } catch (e) { onState(false, 'Không bật được nhận giọng nói: ' + e.message); on = false; }
+    try { r.start(); } catch (e) { fail('Không bật được nhận giọng nói: ' + e.message); }
+  }
+
+  // Hỏi quyền micro trước (Safari đôi khi không tự hỏi khi chỉ dùng nhận giọng nói).
+  async function askMic() {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach(t => t.stop());
+      return true;
+    } catch (e) {
+      fail('Micro bị chặn: ' + (e.name !== 'NotAllowedError' ? e.message : MAC
+        ? `bấm biểu tượng bên trái thanh địa chỉ → Micro: Cho phép; và Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Micro → bật ${CHROME ? 'Google Chrome' : 'Safari'}. Rồi tải lại trang.`
+        : 'vào Cài đặt → Safari → Micro → Cho phép, rồi tải lại trang.'));
+      return false;
+    }
   }
 
   window.Voice = {
-    supported: !!SR,
+    supported: !!SR, ios: IOS, standalone: STANDALONE,
     norm, has,
     get on() { return on; },
     onState(fn) { onState = fn; },
     onHear(fn) { onHear = fn; },
-    start(cb) { onText = cb; on = true; restarts = 0; loop(); },
+    onInfo(fn) { onInfo = fn; },
+    // Bật nghe ngay trong lúc bấm nút (iPhone đòi vậy); bị chặn quyền thì mới hỏi quyền micro riêng.
+    start(cb) {
+      onText = cb; on = true; fails = 0; gotAudio = false;
+      onState(true); onInfo('Đang bật micro…');
+      loop();
+    },
+    askMic,
     stop() { on = false; clearTimeout(settle); try { rec && rec.stop(); } catch {} onState(false); },
-    once(cb) { onceCb = cb; if (!on) { restarts = 0; loop(); } },
+    once(cb) { onceCb = cb; if (!on) { fails = 0; gotAudio = false; loop(); } },
   };
 })();

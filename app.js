@@ -563,6 +563,7 @@ const Ctl = (() => {
     return true;
   }
   Voice.onHear(text => { $('#k-heard').textContent = '“' + text + '”'; });
+  Voice.onInfo(t => { $('#k-vres').textContent = t; });
   Voice.onState((on, err) => {
     $('#k-mic').classList.toggle('on', on); $('#k-voicebar').classList.toggle('on', on || !!err);
     if (err) { $('#k-heard').textContent = '⚠ ' + err; $('#k-vres').textContent = ''; }
