@@ -120,28 +120,51 @@ const Cam = (() => {
   function sendStatus() { if (trusted) send({ t: 'status', state, since: state === 'recording' ? recStart : null, info: info(), name: name(), pending: pendingBytes(), lastFile }); }
 
   // --- Kết nối tới máy điều khiển, tự thử lại khi rớt ---
+  // Các bước: 1) vào máy chủ giới thiệu  2) tìm máy điều khiển  3) nối thẳng 2 máy  4) xác thực quyền quản trị.
+  let pendingSince = 0, fails = 0;
   function later(ms = 3000) { clearTimeout(retry); retry = setTimeout(tryConn, ms); }
   function connect() {
     if (peer && !peer.destroyed) return tryConn();
+    setConn('1/4 Đang vào mạng…'); msg('Đang vào máy chủ giới thiệu (cần 4G hoặc Wi-Fi có internet)…');
     peer = new Peer(PREFIX + room + '-' + camId, PEER_OPTS);
-    peer.on('open', tryConn);
+    peer.on('open', () => tryConn());
     peer.on('error', e => {
-      if (e.type === 'peer-unavailable') { setConn('Chưa thấy máy điều khiển'); later(); }
-      else if (e.type === 'unavailable-id') { camId = rid(8); store.set('camid_' + room, camId); peer.destroy(); peer = null; setTimeout(connect, 1000); }
-      else { setConn('Mất mạng'); later(4000); }
+      if (e.type === 'peer-unavailable') {
+        pendingSince = 0; setConn('2/4 Chưa thấy máy điều khiển');
+        msg('Chưa thấy máy điều khiển. Trên máy quản trị: mở app, vào phòng, để màn hình sáng (không khoá máy, không thoát Safari).');
+        later(3000);
+      } else if (e.type === 'unavailable-id') { camId = rid(8); store.set('camid_' + room, camId); peer.destroy(); peer = null; setTimeout(connect, 1000); }
+      else { setConn('Mất mạng'); msg('Lỗi mạng: ' + e.type + '. Đang thử lại…'); later(4000); }
     });
     peer.on('disconnected', () => { setConn('Mất mạng'); setTimeout(() => { try { peer.reconnect(); } catch {} }, 2000); });
   }
   function tryConn() {
+    clearTimeout(retry);
     if (conn && conn.open) return;
-    if (!peer || peer.disconnected || peer.destroyed) return later();
+    if (!peer || peer.destroyed) return connect();
+    if (!peer.open) { setConn('1/4 Đang vào mạng…'); if (peer.disconnected) try { peer.reconnect(); } catch {} return later(3000); }
+    // Đang nối dở thì chờ thêm (qua 4G có khi mất 10–20 giây), đừng huỷ.
+    if (conn && pendingSince && Date.now() - pendingSince < 30000) return later(2000);
+    if (conn && pendingSince) {
+      fails++;
+      setConn('3/4 Không nối thẳng được');
+      msg('Thấy máy điều khiển nhưng 2 máy không nối thẳng được với nhau (nhà mạng chặn). Cách sửa: cho máy này bắt Wi-Fi/điểm phát của máy điều khiển (hoặc cùng 1 Wi-Fi), rồi chờ – app tự thử lại.');
+    }
+    if (conn) try { conn.close(); } catch {}
     const c = peer.connect(ctlId(), { reliable: true, serialization: 'binary' });
-    conn = c;
-    c.on('open', () => { trusted = false; setConn('Đang xác thực…'); send({ t: 'hello', name: name(), info: info() }); });
-    c.on('data', m => onData(m).catch(console.error));
-    c.on('close', () => { if (conn === c) { trusted = false; setConn('Mất kết nối'); later(); } });
+    conn = c; pendingSince = Date.now();
+    if (!fails) { setConn('3/4 Đang nối 2 máy…'); msg('Đã thấy máy điều khiển, đang nối thẳng 2 máy…'); }
+    c.on('iceStateChanged', s => { if (conn === c && s === 'failed') pendingSince = 1; });
+    c.on('open', () => {
+      if (conn !== c) { try { c.close(); } catch {} return; }
+      pendingSince = 0; fails = 0; trusted = false;
+      setConn('4/4 Đang xác thực…'); msg('Đã nối 2 máy, đang kiểm tra quyền quản trị…');
+      send({ t: 'hello', name: name(), info: info() });
+    });
+    c.on('data', m => { if (conn === c) onData(m).catch(console.error); });
+    c.on('close', () => { if (conn === c) { conn = null; pendingSince = 0; trusted = false; setConn('Mất kết nối'); msg('Mất kết nối với máy điều khiển, đang nối lại…'); later(1500); } });
     c.on('error', () => {});
-    later(8000); // nếu không mở được thì thử lại
+    later(2000);
   }
 
   async function onData(m) {
