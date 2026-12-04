@@ -180,7 +180,7 @@ const Cam = (() => {
       if (state === 'idle' && !files.size) msg('Sẵn sàng – chờ lệnh từ máy điều khiển.');
       bestRtt = 1e9; for (let i = 0; i < 6; i++) { send({ t: 'ping', t0: Date.now() }); await sleep(120); }
       for (const f of files.values()) { f.begun = false; f.sent = f.acked; f.endSent = false; }
-      sendStatus(); pump();
+      sendStatus(); pump(); startLive();
       return;
     }
     if (!trusted) return;
@@ -196,7 +196,7 @@ const Cam = (() => {
         if (state !== 'idle') break;
         for (const k of ['lens', 'res', 'orient']) if (m[k]) { $('#c-' + k).value = m[k]; store.set('c_' + k, m[k]); }
         if (m.name) { $('#c-name').value = m.name; store.set('c_name', m.name); $('#c-title').textContent = m.name; }
-        try { await openCamera(); } catch (e) { msg('Đổi camera lỗi: ' + e.message); }
+        try { await openCamera(); startLive(); } catch (e) { msg('Đổi camera lỗi: ' + e.message); }
         sendStatus(); break;
       case 'ack': { const f = files.get(m.fid); if (f) f.acked = Math.max(f.acked, m.upto); break; }
       case 'resend': { const f = files.get(m.fid); if (f) { f.sent = m.from - 1; f.acked = Math.min(f.acked, m.from - 1); f.endSent = false; pump(); } break; }
@@ -255,6 +255,28 @@ const Cam = (() => {
     sendStatus();
   }
 
+  // --- Hình trực tiếp gửi về máy điều khiển (độ nét thấp, chỉ hình, không tiếng) ---
+  let liveCall = null;
+  function startLive() {
+    if (!peer || !peer.open || !stream) return;
+    try { liveCall && liveCall.close(); } catch {}
+    const v = stream.getVideoTracks()[0]; if (!v) return;
+    const call = peer.call(ctlId(), new MediaStream([v]), { metadata: { live: 1 } });
+    liveCall = call; if (!call) return;
+    const tune = async () => {
+      const pc = call.peerConnection; if (!pc) return;
+      for (const s of pc.getSenders()) {
+        if (!s.track || s.track.kind !== 'video') continue;
+        const p = s.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        Object.assign(p.encodings[0], { maxBitrate: 350000, maxFramerate: 15, scaleResolutionDownBy: Math.max(1, (v.getSettings().width || 1280) / 480) });
+        try { await s.setParameters(p); } catch {}
+      }
+    };
+    [500, 2000, 5000].forEach(ms => setTimeout(tune, ms));
+    call.on('close', () => { if (liveCall === call) liveCall = null; });
+    call.on('error', () => {});
+  }
+
   // --- Ảnh xem trước nhỏ để máy điều khiển canh góc ---
   const cv = document.createElement('canvas');
   function sendThumb() {
@@ -293,6 +315,18 @@ const Ctl = (() => {
     peer = new Peer(PREFIX + room + '-ctl', PEER_OPTS);
     peer.on('open', () => net('Phòng đã mở', true));
     peer.on('connection', c => c.on('open', () => onConn(c)));
+    // Hình trực tiếp từ máy quay.
+    peer.on('call', call => {
+      call.answer();
+      call.on('stream', s => {
+        let v = liveEls.get(call.peer);
+        if (!v) { v = document.createElement('video'); v.className = 'live'; v.muted = true; v.autoplay = true; v.playsInline = true; v.setAttribute('playsinline', ''); liveEls.set(call.peer, v); }
+        v._call = call; v.srcObject = s; v.play().catch(() => {});
+        placeLive();
+      });
+      call.on('close', () => { const v = liveEls.get(call.peer); if (v && v._call === call) { v.remove(); liveEls.delete(call.peer); } });
+      call.on('error', () => {});
+    });
     peer.on('error', e => {
       if (e.type === 'unavailable-id') { net('Có máy quản trị khác đang điều khiển'); peer.destroy(); setTimeout(startPeer, 5000); }
       else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại'); }
@@ -411,7 +445,7 @@ const Ctl = (() => {
             <button class="btn" data-solo="${esc(c.id)}">${busy(c) ? '■ Dừng' : '● Quay'}</button>
             <button class="btn" data-alias="${esc(c.id)}">🎙 Tên gọi</button>
             ${c.bt ? `<button class="btn" data-rec="${esc(c.id)}">Nối lại</button><button class="btn" data-rm="${esc(c.id)}">Gỡ</button>`
-                   : `<button class="btn" data-flip="${esc(c.id)}">⟲ Đổi cam</button>`}
+                   : `<button class="btn" data-flip="${esc(c.id)}">⟲ Đổi cam</button><button class="btn" data-big="${esc(c.id)}">⛶ Xem to</button>`}
           </div>
         </div>
       </div>`).join('');
@@ -419,7 +453,15 @@ const Ctl = (() => {
     $('#k-count').textContent = `Chọn ${s.length}/${on.length} máy${r.length ? ` · ${r.length} đang quay` : ''}`;
     $('#k-start').disabled = !s.some(c => c.state === 'idle');
     $('#k-stop').disabled = !s.some(busy);
-    tickClocks();
+    tickClocks(); placeLive();
+  }
+  // Đặt khung hình trực tiếp vào đúng ô (giữ nguyên phần tử video để không bị chớp khi vẽ lại).
+  const liveEls = new Map();
+  function placeLive() {
+    for (const [id, v] of liveEls) {
+      const box = document.querySelector(`[data-thumb="${CSS.escape(id)}"]`);
+      if (box && v.parentNode !== box) { box.prepend(v); v.play().catch(() => {}); }
+    }
   }
   function tickClocks() { document.querySelectorAll('.thumb .t').forEach(el => { el.textContent = el.dataset.since ? '● ' + fmtT(Date.now() - Number(el.dataset.since)) : ''; }); }
   setInterval(tickClocks, 500);
@@ -439,8 +481,14 @@ const Ctl = (() => {
   $('#k-stop').onclick = () => command('stop', stopList(all().filter(isSel)));
 
   $('#k-list').addEventListener('click', e => {
-    const t = e.target.closest('[data-pick],[data-solo],[data-alias],[data-flip],[data-rec],[data-rm]'); if (!t) return;
-    const d = t.dataset, c = all().find(x => x.id === (d.pick || d.solo || d.alias || d.flip || d.rec || d.rm)); if (!c) return;
+    const t = e.target.closest('[data-pick],[data-solo],[data-alias],[data-flip],[data-rec],[data-rm],[data-big]'); if (!t) return;
+    const d = t.dataset, c = all().find(x => x.id === (d.pick || d.solo || d.alias || d.flip || d.rec || d.rm || d.big)); if (!c) return;
+    if (d.big) {
+      const v = liveEls.get(c.id);
+      if (!v) return alert('Chưa có hình trực tiếp từ máy này (đang kết nối…).');
+      $('#v-name').textContent = c.name; $('#v-big').srcObject = v.srcObject; $('#v-big').play().catch(() => {});
+      $('#d-view').showModal(); return;
+    }
     if (d.pick) { desel.has(c.id) ? desel.delete(c.id) : desel.add(c.id); store.set('desel_' + room, [...desel]); render(); }
     if (d.solo) command(busy(c) ? 'stop' : 'start', [c]);
     if (d.flip && c.conn) c.conn.send({ t: 'config', lens: (c.info || '').includes('trước') ? 'environment' : 'user' });
