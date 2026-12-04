@@ -526,7 +526,13 @@ const Ctl = (() => {
     const N = Voice.norm, has = Voice.has;
     let t = N(text);
     const wake = N($('#s-wake').value);
-    if (wake.trim()) { const k = t.indexOf(wake); if (k < 0) return null; t = ' ' + t.slice(k + wake.length).trim() + ' '; }
+    if (wake.trim()) {
+      // Chấp nhận cách nghe gần đúng: "máy ơi" ~ "mai ơi", "mày ơi", "máy ui", "máy hơi"…
+      const loose = w => w.trim().split(' ').map(x => ({ may: '(may|mai|may|mey)', oi: '(oi|ui|hoi|ơi|oii)' })[x] || x).join(' ');
+      const m = t.match(new RegExp(' ' + loose(wake) + ' '));
+      if (!m) return null;
+      t = ' ' + t.slice(m.index + m[0].length).trim() + ' ';
+    }
     t = t.replace(/ (tat ca|toan bo|het|ca hai|ca ba) /g, ' tatca ');
     const action = ['dung', 'ngung', 'cat', 'tat', 'ket thuc', 'stop', 'thoi'].some(w => has(t, w)) ? 'stop'
       : ['quay', 'bat dau', 'ghi hinh', 'record', 'action', 'bam may'].some(w => has(t, w)) ? 'start' : null;
@@ -544,20 +550,27 @@ const Ctl = (() => {
     }
     return { action, targets };
   }
-  function onVoice(text) {
+  function onVoice(text, final) {
     $('#k-heard').textContent = '“' + text + '”';
     const r = parse(text);
-    if (!r) { $('#k-vres').textContent = ''; return; }
+    if (!r) {
+      if (final) $('#k-vres').textContent = $('#s-wake').value.trim() && !Voice.has(Voice.norm(text), Voice.norm($('#s-wake').value)) ? `(chưa nghe thấy “${$('#s-wake').value}” ở đầu câu)` : '(không có lệnh quay/dừng)';
+      return false;
+    }
     const go = r.action === 'start' ? startList(r.targets) : stopList(r.targets);
     $('#k-vres').textContent = go.length ? `→ ${r.action === 'start' ? 'QUAY' : 'DỪNG'}: ${go.map(c => c.name).join(', ')}` : '→ không có máy nào cần đổi';
     command(r.action, go);
+    return true;
   }
+  Voice.onHear(text => { $('#k-heard').textContent = '“' + text + '”'; });
   Voice.onState((on, err) => {
     $('#k-mic').classList.toggle('on', on); $('#k-voicebar').classList.toggle('on', on || !!err);
-    if (err) $('#k-heard').textContent = err;
+    if (err) { $('#k-heard').textContent = '⚠ ' + err; $('#k-vres').textContent = ''; }
   });
   $('#k-mic').onclick = () => {
-    if (!Voice.supported) return alert('Máy/trình duyệt này không hỗ trợ nhận giọng nói. iPhone: Safari. Android: Chrome.');
+    if (!Voice.supported) return alert(/Bluefy/i.test(navigator.userAgent) || (navigator.bluetooth && /iPhone|iPad/.test(navigator.userAgent))
+      ? 'Bluefy không có nhận giọng nói. Muốn dùng giọng nói: mở link quản trị bằng Safari (khi đó Bluetooth DJI/Sony/Insta360 không dùng được trên máy này).'
+      : 'Trình duyệt này không có nhận giọng nói. iPhone: dùng Safari. Android: dùng Chrome.');
     if (Voice.on) return Voice.stop();
     $('#k-heard').textContent = `Nói “${$('#s-wake').value || ''} quay tất cả”…`;
     Voice.start(onVoice);
