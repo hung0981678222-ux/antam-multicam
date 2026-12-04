@@ -184,17 +184,16 @@
 <dialog id="d-bt">
   <h3>Thêm máy quay Bluetooth</h3>
   <p class="note" id="bt-note"></p>
-  <label class="f" for="bt-type">Loại máy</label>
-  <select id="bt-type"></select>
+  <p style="font-size:14px;margin:0 0 6px">Bật Bluetooth / bật nguồn các máy quay, rồi bấm <b>Tìm máy</b>. App tự nhận ra DJI, Sony hay Insta360. Chạm vào máy trong danh sách để nối (lần đầu mỗi máy). Lặp lại cho từng máy.</p>
   <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bt-all"> Hiện mọi thiết bị (nếu không thấy máy)</label>
-  <div class="row" style="margin-top:14px"><button class="btn pri" id="bt-go">Tìm máy</button><button class="btn" data-close>Đóng</button></div>
+  <div class="row" style="margin-top:14px"><button class="btn pri" id="bt-go">🔍 Tìm máy</button><button class="btn" data-close>Đóng</button></div>
   <div class="note">DJI Action 5 Pro: lần đầu bấm ĐỒNG Ý trên màn hình máy.<br>Sony ZV-1: MENU → Bluetooth Rmt Ctrl: On → vào Pairing trên máy trước.<br>Insta360 X4: thử nghiệm.<br>DJI Osmo Nano: DJI chưa hỗ trợ.</div>
 </dialog>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-<script src="ble.js?v=2"></script>
+<script src="ble.js?v=3"></script>
 <script src="voice.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

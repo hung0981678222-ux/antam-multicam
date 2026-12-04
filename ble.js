@@ -137,34 +137,85 @@
   const list = new Map();
   let changed = () => {};
 
+  // Tìm cùng lúc mọi loại máy hỗ trợ; máy nào đang bật Bluetooth sẽ hiện trong danh sách.
+  const ALL_SVCS = [u16(0xFFF0), SONY_SVC, u16(0xBE80)];
+  const ALL_FILTERS = [...TYPES.dji.opts.filters, ...TYPES.sony.opts.filters, ...TYPES.insta.opts.filters,
+    { namePrefix: 'Osmo' }, { namePrefix: 'DJI' }, { namePrefix: 'ZV-' }, { namePrefix: 'ILCE' }, { namePrefix: 'X3' }, { namePrefix: 'X5' }];
+
+  // Nhận ra loại máy sau khi nối: thử dịch vụ Bluetooth riêng của từng hãng, rồi đến tên máy.
+  async function detect(dev) {
+    const server = await dev.gatt.connect();
+    for (const [k, svc] of [['dji', u16(0xFFF0)], ['sony', SONY_SVC], ['insta', u16(0xBE80)]]) {
+      try { await server.getPrimaryService(svc); return k; } catch {}
+    }
+    const n = (dev.name || '').toLowerCase();
+    if (/osmo|action|dji/.test(n)) return 'dji';
+    if (/^zv|ilce|dsc|sony/.test(n)) return 'sony';
+    if (/^x[345]\b|insta/.test(n)) return 'insta';
+    return null;
+  }
+
   async function add(type, showAll) {
     if (!navigator.bluetooth) throw new Error('Trình duyệt này không có Bluetooth. Trên iPhone hãy dùng app Bluefy; trên Android dùng Chrome.');
-    const T = TYPES[type];
-    const dev = await navigator.bluetooth.requestDevice(showAll ? { acceptAllDevices: true, optionalServices: T.opts.optionalServices } : T.opts);
+    let dev;
+    if (showAll) dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ALL_SVCS });
+    else {
+      try { dev = await navigator.bluetooth.requestDevice({ filters: type ? TYPES[type].opts.filters : ALL_FILTERS, optionalServices: ALL_SVCS }); }
+      catch (e) {
+        // Một số trình duyệt (vd Bluefy) không hiểu bộ lọc theo hãng → hiện mọi thiết bị.
+        if (e.name !== 'TypeError') throw e;
+        dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ALL_SVCS });
+      }
+    }
+    return attach(dev, type || null, false);
+  }
+
+  async function attach(dev, type, silent) {
     const id = 'bt-' + dev.id;
-    const item = { id, name: dev.name || T.label, type, state: 'connecting', info: T.label, since: null, online: true, bt: true, log: '' };
+    const old = list.get(id);
+    if (old && old.online && old.state !== 'error') return;
+    const item = old || { id, name: dev.name || 'Máy Bluetooth', type: type || '?', state: 'connecting', info: 'Đang nhận diện máy…', since: null, online: true, bt: true, log: '' };
+    Object.assign(item, { state: 'connecting', online: true, log: silent ? 'Đang tự nối lại máy cũ…' : 'Đang kết nối…' });
     list.set(id, item); changed();
     const log = m => { item.log = m; console.log(`[${item.name}]`, m); changed(); };
-    const cam = new T.cls(dev, log);
-    item.cam = cam;
-    cam.onState = s => {
-      const rec = typeof s === 'boolean' ? s : null;
-      if (rec === true && item.state !== 'recording') { item.state = 'recording'; item.since = item.since || Date.now(); }
-      if (rec === false && item.state === 'recording') { item.state = 'idle'; item.since = null; }
-      changed();
-    };
-    dev.addEventListener('gattserverdisconnected', () => { item.online = false; item.state = 'idle'; item.since = null; item.log = 'Mất kết nối Bluetooth – bấm "Kết nối lại".'; changed(); });
     try {
+      if (!type) type = await detect(dev);
+      if (!type) throw new Error('Không nhận ra loại máy. App hỗ trợ: DJI Osmo Action 4/5 Pro/6, Osmo 360, Sony, Insta360.');
+      const T = TYPES[type];
+      item.type = type; item.name = dev.name || T.label; item.info = T.label;
+      const cam = new T.cls(dev, log);
+      item.cam = cam;
+      cam.onState = s => {
+        const rec = typeof s === 'boolean' ? s : null;
+        if (rec === true && item.state !== 'recording') { item.state = 'recording'; item.since = item.since || Date.now(); }
+        if (rec === false && item.state === 'recording') { item.state = 'idle'; item.since = null; }
+        changed();
+      };
+      if (!item.listening) {
+        item.listening = true;
+        dev.addEventListener('gattserverdisconnected', () => { item.online = false; item.state = 'idle'; item.since = null; item.log = 'Mất kết nối Bluetooth – bấm "Nối lại".'; changed(); });
+      }
       await cam.connect();
       item.state = 'idle'; item.online = true; item.info = cam.model || T.label; item.log = 'Sẵn sàng';
     } catch (e) {
+      if (silent) { list.delete(id); changed(); return; } // máy cũ chưa bật thì bỏ qua, không báo lỗi
       item.state = 'error'; item.log = 'Lỗi kết nối: ' + e.message;
     }
     changed();
   }
 
+  // Tự nối lại các máy đã từng cho phép (trình duyệt nào hỗ trợ thì dùng).
+  async function restore() {
+    if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return 0;
+    let devs = [];
+    try { devs = await navigator.bluetooth.getDevices(); } catch { return 0; }
+    devs.forEach(d => attach(d, null, true));
+    return devs.length;
+  }
+
   async function reconnect(id) {
     const item = list.get(id); if (!item) return;
+    if (!item.cam) return; // chưa nhận diện xong
     item.state = 'connecting'; item.log = 'Đang kết nối lại…'; changed();
     try { await item.cam.connect(); item.online = true; item.state = 'idle'; item.log = 'Sẵn sàng'; }
     catch (e) { item.state = 'error'; item.log = 'Lỗi: ' + e.message; }
@@ -188,5 +239,5 @@
     }));
   }
 
-  window.BLE = { TYPES, list, add, reconnect, remove, command, onChange: fn => { changed = fn; }, supported: !!navigator.bluetooth };
+  window.BLE = { TYPES, list, add, restore, reconnect, remove, command, onChange: fn => { changed = fn; }, supported: !!navigator.bluetooth };
 })();

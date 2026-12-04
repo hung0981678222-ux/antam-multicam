@@ -511,7 +511,6 @@ const Ctl = (() => {
   function copy(t) { navigator.clipboard?.writeText(t).then(() => alert('Đã sao chép link.')).catch(() => prompt('Sao chép link:', t)); }
 
   // --- Bluetooth ---
-  for (const [k, t] of Object.entries(BLE.TYPES)) $('#bt-type').insertAdjacentHTML('beforeend', `<option value="${k}">${t.label}</option>`);
   $('#k-bt').onclick = () => {
     const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
     $('#bt-note').innerHTML = BLE.supported ? 'Để máy quay gần điện thoại này (dưới 10 m).'
@@ -521,10 +520,11 @@ const Ctl = (() => {
     $('#d-bt').showModal();
   };
   $('#bt-go').onclick = async () => {
-    try { await BLE.add($('#bt-type').value, $('#bt-all').checked); $('#d-bt').close(); }
+    try { await BLE.add(null, $('#bt-all').checked); $('#d-bt').close(); }
     catch (e) { if (e.name !== 'NotFoundError') $('#bt-note').textContent = 'Không thêm được: ' + e.message; }
   };
   BLE.onChange(render);
+  BLE.restore(); // tự nối lại các máy Bluetooth đã từng kết nối
   window.addEventListener('beforeunload', e => { if (incoming.size || all().some(busy)) { e.preventDefault(); e.returnValue = ''; } });
 
   return { open, _parse: parse, _cams: cams, _render: render };

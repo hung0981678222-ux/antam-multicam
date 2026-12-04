@@ -46,7 +46,7 @@ App quay nhiều góc bằng nhiều điện thoại. Bấm 1 nút hoặc ra l�
 
 ## 6. Máy quay Bluetooth (DJI, Sony, Insta360)
 - Safari trên iPhone **không có Bluetooth cho web**. Tải app **Bluefy** (miễn phí trên App Store) và mở **link quản trị** bằng Bluefy. Trên Android thì dùng Chrome.
-- Bấm **＋ Máy Bluetooth**, chọn loại máy, rồi chọn máy trong danh sách.
+- Bấm **＋ Máy Bluetooth → 🔍 Tìm máy**: app tìm mọi máy đang bật Bluetooth, tự nhận ra DJI/Sony/Insta360. Chạm vào máy để nối (chỉ lần đầu; lần sau app tự nối lại nếu trình duyệt cho phép).
 - **DJI Action 5 Pro**: lần đầu, bấm ĐỒNG Ý trên màn hình máy.
 - **Sony ZV-1**: MENU → Bluetooth Rmt Ctrl: On → vào Pairing trên máy trước.
 - **Insta360 X4**: thử nghiệm.
