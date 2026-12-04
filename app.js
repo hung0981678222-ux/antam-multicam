@@ -514,7 +514,7 @@ const Ctl = (() => {
       if (!Voice.supported) return alert('Máy này không hỗ trợ nhận giọng nói. Trên iPhone dùng Safari; trên Android dùng Chrome.');
       t.textContent = '🎙 Nói tên…';
       Voice.once(text => {
-        const v = text.trim().replace(/[.!?]$/, '');
+        const v = (text || '').trim().replace(/[.!?]$/, '');
         if (v) { aliases[c.id] = v; store.set('alias_' + room, aliases); }
         render();
       });

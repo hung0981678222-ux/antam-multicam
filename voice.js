@@ -114,6 +114,10 @@
     },
     askMic,
     stop() { on = false; clearTimeout(settle); try { rec && rec.stop(); } catch {} onState(false); },
-    once(cb) { onceCb = cb; if (!on) { fails = 0; gotAudio = false; loop(); } },
+    // Nghe 1 câu để đặt tên gọi; quá 8 giây không nghe được thì huỷ (để không nuốt mất lệnh quay/dừng).
+    once(cb, ms = 8000) {
+      onceCb = cb; if (!on) { fails = 0; gotAudio = false; loop(); }
+      setTimeout(() => { if (onceCb === cb) { onceCb = null; if (!on) try { rec.stop(); } catch {} cb(null); } }, ms);
+    },
   };
 })();
