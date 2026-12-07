@@ -336,7 +336,7 @@ const Ctl = (() => {
     show('s-ctl'); keepAwake(); render(); renderFiles(); startPeer();
   }
 
-  function net(t, ok) { const b = $('#k-net'); b.textContent = t; b.className = 'badge ' + (ok ? 'ok' : 'bad'); }
+  function net(t, ok) { const b = $('#k-net'); b.onclick = null; b.textContent = t; b.className = 'badge ' + (ok ? 'ok' : 'bad'); }
   function startPeer() {
     peer = new Peer(PREFIX + room + '-ctl', PEER_OPTS);
     peer.on('open', () => net('Phòng đã mở', true));
@@ -356,19 +356,39 @@ const Ctl = (() => {
     const me = peer;
     peer.on('error', e => {
       if (me !== peer) return;
-      if (e.type === 'unavailable-id') { net('Có máy quản trị khác đang mở link này (tab khác?) – thử lại…'); restartPeer(5000); }
+      if (e.type === 'unavailable-id') { net('Đang lấy quyền điều khiển từ máy/tab khác…'); takeover(); }
       else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại (' + e.type + ')'); restartPeer(3000); }
     });
     peer.on('disconnected', () => {
-      if (me !== peer || me.destroyed) return;
+      if (me !== peer || me.destroyed || yielded) return;
       net('Mất mạng – đang nối lại');
       setTimeout(() => { if (me === peer && !me.destroyed) try { me.reconnect(); } catch {} }, 1500);
       // Nối lại kiểu nhẹ không được thì tạo kết nối mới hoàn toàn.
       setTimeout(() => { if (me === peer && (me.disconnected || me.destroyed)) restartPeer(0); }, 8000);
     });
   }
+  // Máy mở link quản trị sau cùng được quyền điều khiển: báo máy/tab cũ nhường lại.
+  let yielded = false;
+  function takeover() {
+    const tmp = new Peer(PEER_OPTS);
+    const done = () => { try { tmp.destroy(); } catch {} restartPeer(2500); };
+    const t = setTimeout(done, 8000);
+    tmp.on('open', () => {
+      const c = tmp.connect(PREFIX + room + '-ctl', { reliable: true, serialization: 'binary' });
+      c.on('open', () => { c.send({ t: 'takeover', key }); setTimeout(() => { clearTimeout(t); done(); }, 800); });
+    });
+    tmp.on('error', () => { clearTimeout(t); done(); });
+  }
+  function yieldCtl() {
+    yielded = true; clearTimeout(restartT);
+    try { peer && peer.destroy(); } catch {}
+    peer = null;
+    const b = $('#k-net'); b.textContent = 'Máy khác đã nhận điều khiển – chạm để lấy lại'; b.className = 'badge bad';
+    b.onclick = () => { b.onclick = null; yielded = false; net('Đang lấy lại quyền…'); startPeer(); };
+  }
   let restartT = null;
   function restartPeer(ms) {
+    if (yielded) return;
     clearTimeout(restartT);
     restartT = setTimeout(() => {
       try { peer && peer.destroy(); } catch {}
@@ -376,8 +396,8 @@ const Ctl = (() => {
     }, ms);
   }
   // Có mạng lại / mở lại tab → kiểm tra và nối lại ngay.
-  addEventListener('online', () => { if (peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
+  addEventListener('online', () => { if (!yielded && peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !yielded && peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
 
   function onConn(c) {
     const id = c.peer;
@@ -387,6 +407,7 @@ const Ctl = (() => {
     c.send({ t: 'auth', key });
     c.on('data', m => {
       if (!m || !m.t) return;
+      if (m.t === 'takeover') { if (m.key === key) yieldCtl(); return; }
       if (m.t.startsWith('file') || m.t === 'chunk') cam.q = cam.q.then(() => onFile(cam, m)).catch(console.error);
       else onMsg(cam, m);
     });
