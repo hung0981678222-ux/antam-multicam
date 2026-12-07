@@ -510,7 +510,7 @@ const Ctl = (() => {
   function render() {
     const list = all();
     $('#k-list').innerHTML = !list.length
-      ? '<div class="empty">Chưa có máy quay nào.<br>Bấm <b>📱 Mời máy quay</b> để thêm điện thoại, hoặc <b>＋ Máy Bluetooth</b> cho DJI / Sony / Insta360.</div>'
+      ? '<div class="empty">Chưa có máy quay nào.<br>Bấm <b>＋ Thêm máy</b> để thêm điện thoại (quét QR) hoặc máy quay Bluetooth (DJI / Sony / Insta360).</div>'
       : list.map((c, i) => `
       <div class="card ${isSel(c) ? 'sel' : ''} ${c.online ? '' : 'off'}">
         <div class="thumb" data-pick="${esc(c.id)}" data-thumb="${esc(c.id)}" style="${c.thumb ? `background-image:url(${c.thumb})` : ''}">
@@ -525,7 +525,7 @@ const Ctl = (() => {
           <div class="acts">
             <button class="btn" data-solo="${esc(c.id)}">${busy(c) ? '■ Dừng' : '● Quay'}</button>
             <button class="btn" data-alias="${esc(c.id)}">🎙 Tên gọi</button>
-            ${c.bt ? `<button class="btn" data-rec="${esc(c.id)}">Nối lại</button><button class="btn" data-rm="${esc(c.id)}">Gỡ</button>`
+            ${c.bt ? `<button class="btn" data-src="${esc(c.id)}">📺 Hình</button><button class="btn" data-rec="${esc(c.id)}">Nối lại</button><button class="btn" data-rm="${esc(c.id)}">Gỡ</button>`
                    : `<button class="btn" data-flip="${esc(c.id)}">⟲ Đổi cam</button><button class="btn" data-big="${esc(c.id)}">⛶ Xem to</button>`}
           </div>
         </div>
@@ -538,7 +538,26 @@ const Ctl = (() => {
   }
   // Đặt khung hình trực tiếp vào đúng ô (giữ nguyên phần tử video để không bị chớp khi vẽ lại).
   const liveEls = new Map();
+  // Hình live của máy Bluetooth (máy quay tự phát live YouTube / link .m3u8), giữ khung cố định để không tải lại khi vẽ lại.
+  let srcsCache = null; const srcEls = new Map();
+  const S = () => srcsCache || (srcsCache = store.get('src_' + room, {}));
+  function srcEmbed(url) {
+    const y = String(url).match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|live\/|embed\/|shorts\/))([\w-]{11})/);
+    if (y) { const f = document.createElement('iframe'); f.src = `https://www.youtube.com/embed/${y[1]}?autoplay=1&mute=1&playsinline=1&controls=0&rel=0`; f.allow = 'autoplay; encrypted-media'; return f; }
+    if (/\.m3u8(\?|$)/.test(url)) { const v = document.createElement('video'); v.src = url; v.muted = true; v.autoplay = true; v.playsInline = true; v.setAttribute('playsinline', ''); return v; }
+    const f = document.createElement('iframe'); f.src = url; f.allow = 'autoplay'; return f;
+  }
+  function liveSrc(id) {
+    const url = S()[id]; let el = srcEls.get(id);
+    if (!url) { if (el) { el.remove(); srcEls.delete(id); } return null; }
+    if (!el || el.dataset.url !== url) { el?.remove(); el = srcEmbed(url); el.className = 'live'; el.dataset.url = url; srcEls.set(id, el); }
+    return el;
+  }
   function placeLive() {
+    for (const c of all()) if (c.bt) {
+      const el = liveSrc(c.id), box = document.querySelector(`[data-thumb="${CSS.escape(c.id)}"]`);
+      if (el && box && el.parentNode !== box) box.prepend(el);
+    }
     for (const [id, v] of liveEls) {
       const box = document.querySelector(`[data-thumb="${CSS.escape(id)}"]`);
       if (box && v.parentNode !== box) { box.prepend(v); v.play().catch(() => {}); }
@@ -562,8 +581,14 @@ const Ctl = (() => {
   $('#k-stop').onclick = () => command('stop', stopList(all().filter(isSel)));
 
   $('#k-list').addEventListener('click', e => {
-    const t = e.target.closest('[data-pick],[data-solo],[data-alias],[data-flip],[data-rec],[data-rm],[data-big]'); if (!t) return;
-    const d = t.dataset, c = all().find(x => x.id === (d.pick || d.solo || d.alias || d.flip || d.rec || d.rm || d.big)); if (!c) return;
+    const t = e.target.closest('[data-pick],[data-solo],[data-alias],[data-flip],[data-rec],[data-rm],[data-big],[data-src]'); if (!t) return;
+    const d = t.dataset, c = all().find(x => x.id === (d.pick || d.solo || d.alias || d.flip || d.rec || d.rm || d.big || d.src)); if (!c) return;
+    if (d.src) {
+      const v = prompt(`Dán link phát live của ${c.name} (YouTube "Không công khai" hoặc link .m3u8).\nĐể trống rồi bấm OK để tắt hình.\n\nCách lấy: DJI Mimo → Phát trực tiếp → YouTube/RTMP; Insta360 app → Live. Rồi chép link buổi live.`, S()[c.id] || '');
+      if (v === null) return;
+      const m = S(); if (v.trim()) m[c.id] = v.trim(); else delete m[c.id];
+      store.set('src_' + room, m); render(); return;
+    }
     if (d.big) {
       const v = liveEls.get(c.id);
       if (!v) return alert('Chưa có hình trực tiếp từ máy này (đang kết nối…).');
