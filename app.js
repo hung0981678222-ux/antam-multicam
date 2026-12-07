@@ -142,7 +142,7 @@ const Cam = (() => {
 
   // --- Kết nối tới máy điều khiển, tự thử lại khi rớt ---
   // Các bước: 1) vào máy chủ giới thiệu  2) tìm máy điều khiển  3) nối thẳng 2 máy  4) xác thực quyền quản trị.
-  let pendingSince = 0, fails = 0;
+  let pendingSince = 0, fails = 0, nonce = '';
   function later(ms = 3000) { clearTimeout(retry); retry = setTimeout(tryConn, ms); }
   function connect() {
     if (peer && !peer.destroyed) return tryConn();
@@ -190,7 +190,8 @@ const Cam = (() => {
       if (conn !== c) { try { c.close(); } catch {} return; }
       pendingSince = 0; fails = 0; trusted = false;
       setConn('4/4 Đang xác thực…'); msg('Đã nối 2 máy, đang kiểm tra quyền quản trị…');
-      send({ t: 'hello', name: name(), info: info() });
+      nonce = rid(16);
+      send({ t: 'hello', name: name(), info: info(), nonce });
     });
     c.on('data', m => { if (conn === c) onData(m).catch(console.error); });
     c.on('close', () => { if (conn === c) { conn = null; pendingSince = 0; trusted = false; setConn('Mất kết nối'); msg('Mất kết nối với máy điều khiển, đang nối lại…'); later(1500); } });
@@ -201,7 +202,8 @@ const Cam = (() => {
   async function onData(m) {
     if (!m || !m.t) return;
     if (m.t === 'auth') {
-      if (await sha(m.key || '') !== H) { setConn('Sai quyền quản trị'); try { conn.close(); } catch {} return; }
+      if (m.key && !m.proof) { setConn('Máy điều khiển đang chạy bản cũ'); msg('Máy điều khiển đang mở bản app cũ. Trên máy điều khiển: tải lại trang (hoặc đóng link quản trị ở máy/tab cũ).'); try { conn.close(); } catch {} return; }
+      if (!nonce || m.proof !== await sha(H + ':' + nonce)) { setConn('Sai quyền quản trị'); try { conn.close(); } catch {} return; }
       trusted = true; clearTimeout(retry); setConn('Đã kết nối ✓', true);
       if (state === 'idle' && !files.size) msg('Sẵn sàng – chờ lệnh từ máy điều khiển.');
       bestRtt = 1e9; for (let i = 0; i < 6; i++) { send({ t: 'ping', t0: Date.now() }); await sleep(120); }
@@ -339,7 +341,7 @@ const Ctl = (() => {
   function net(t, ok) { const b = $('#k-net'); b.onclick = null; b.textContent = t; b.className = 'badge ' + (ok ? 'ok' : 'bad'); }
   function startPeer() {
     peer = new Peer(PREFIX + room + '-ctl', PEER_OPTS);
-    peer.on('open', () => net('Phòng đã mở', true));
+    peer.on('open', () => { takeTries = 0; net('Phòng đã mở', true); });
     peer.on('connection', c => c.on('open', () => onConn(c)));
     // Hình trực tiếp từ máy quay.
     peer.on('call', call => {
@@ -356,7 +358,10 @@ const Ctl = (() => {
     const me = peer;
     peer.on('error', e => {
       if (me !== peer) return;
-      if (e.type === 'unavailable-id') { net('Đang lấy quyền điều khiển từ máy/tab khác…'); takeover(); }
+      if (e.type === 'unavailable-id') {
+        if (++takeTries > 2) { stuck(); return; }
+        net('Đang lấy quyền điều khiển từ máy/tab khác…'); takeover();
+      }
       else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại (' + e.type + ')'); restartPeer(3000); }
     });
     peer.on('disconnected', () => {
@@ -368,7 +373,15 @@ const Ctl = (() => {
     });
   }
   // Máy mở link quản trị sau cùng được quyền điều khiển: báo máy/tab cũ nhường lại.
-  let yielded = false;
+  let yielded = false, takeTries = 0;
+  function stuck() {
+    yielded = true; clearTimeout(restartT);
+    try { peer && peer.destroy(); } catch {} peer = null;
+    const b = $('#k-net'); b.className = 'badge bad';
+    b.textContent = 'Link quản trị phòng này đang mở ở máy khác – chạm để thử lại';
+    b.onclick = () => { b.onclick = null; yielded = false; takeTries = 0; net('Đang thử lại…'); startPeer(); };
+    alert('Phòng này đang được điều khiển ở một máy/tab khác (bản app cũ nên không tự nhường được).\n\nCách sửa:\n1) Đóng link quản trị trên máy/tab đó (iPhone, iPad, Chrome/Safari/Cốc Cốc khác), rồi chạm vào dòng chữ đỏ để thử lại.\nHOẶC\n2) ⚙ Cài đặt → Rời phòng → Tạo phòng quay mới, rồi cho máy quay quét mã QR mới.');
+  }
   function takeover() {
     const tmp = new Peer(PEER_OPTS);
     const done = () => { try { tmp.destroy(); } catch {} restartPeer(2500); };
@@ -404,7 +417,6 @@ const Ctl = (() => {
     const cam = cams.get(id) || { id, name: 'Máy quay', state: 'idle', info: '', q: Promise.resolve() };
     if (cam.conn && cam.conn !== c) try { cam.conn.close(); } catch {}
     cam.conn = c; cam.online = true; cams.set(id, cam);
-    c.send({ t: 'auth', key });
     c.on('data', m => {
       if (!m || !m.t) return;
       if (m.t === 'takeover') { if (m.key === key) yieldCtl(); return; }
@@ -417,7 +429,9 @@ const Ctl = (() => {
 
   function onMsg(cam, m) {
     switch (m.t) {
-      case 'hello': cam.name = m.name; cam.info = m.info; render(); break;
+      case 'hello': cam.name = m.name; cam.info = m.info; render();
+        if (m.nonce) sha(H + ':' + m.nonce).then(proof => { try { cam.conn.send({ t: 'auth', proof }); } catch {} });
+        break;
       case 'ping': cam.conn.send({ t: 'pong', t0: m.t0, t: Date.now() }); break;
       case 'status': Object.assign(cam, { state: m.state, since: m.since, info: m.info, name: m.name, pending: m.pending, lastFile: m.lastFile }); render(); break;
       case 'thumb': {

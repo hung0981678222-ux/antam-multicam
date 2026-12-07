@@ -110,6 +110,7 @@
   <h1>🎬 An Tâm MultiCam</h1>
   <p class="sub">Quay nhiều góc bằng nhiều điện thoại và máy quay, chỉ bấm 1 nút hoặc ra lệnh bằng giọng nói.</p>
   <div id="rooms"></div>
+  <button class="btn full" data-install hidden style="margin-bottom:8px">⬇ Cài app lên máy này</button>
   <button class="btn pri full" id="newroom">＋ Tạo phòng quay mới (tôi là quản trị)</button>
   <div class="note">Máy quay: mở <b>link máy quay</b> do quản trị gửi.<br>Quản trị: mở <b>link quản trị</b> (giữ bí mật) – máy nào có link này sẽ điều khiển được.</div>
 </div></section>
@@ -148,6 +149,7 @@
   <div class="row">
     <button class="btn pri" id="k-invite">＋ Thêm máy</button>
     <button class="btn" id="k-set">⚙ Cài đặt</button>
+    <button class="btn" data-install hidden>⬇ Cài app</button>
   </div>
   <div class="voicebar" id="k-voicebar">🎙 Nghe: <span class="heard" id="k-heard">…</span> <span class="res" id="k-vres"></span></div>
   <div class="row"><input type="text" id="k-session" placeholder="Tên buổi quay (vd: Tap5-lam-vo-tacos)"></div>
@@ -199,8 +201,21 @@
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-<script src="ble.js?v=14"></script>
-<script src="voice.js?v=14"></script>
-<script src="app.js?v=14"></script>
+<script src="ble.js?v=15"></script>
+<script src="voice.js?v=15"></script>
+<script src="app.js?v=15"></script>
+<script>
+// Nút "Cài app": Chrome/Edge trên Mac, Windows, Android cài thành app riêng (có biểu tượng, cửa sổ riêng).
+(() => {
+  let ev = null;
+  const btns = () => document.querySelectorAll('[data-install]');
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); ev = e; btns().forEach(b => b.hidden = false); });
+  addEventListener('appinstalled', () => { ev = null; btns().forEach(b => b.hidden = true); });
+  document.addEventListener('click', async e => {
+    if (!e.target.closest('[data-install]') || !ev) return;
+    ev.prompt(); await ev.userChoice.catch(() => {}); ev = null; btns().forEach(b => b.hidden = true);
+  });
+})();
+</script>
 </body>
 </html>

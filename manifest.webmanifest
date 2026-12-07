@@ -2,6 +2,7 @@
   "name": "An Tâm MultiCam",
   "short_name": "MultiCam",
   "description": "Quay nhiều góc bằng nhiều điện thoại, bấm 1 nút hoặc ra lệnh bằng giọng nói.",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -9,7 +10,9 @@
   "theme_color": "#D2141E",
   "icons": [
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" }
   ]
 }
