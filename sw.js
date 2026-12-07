@@ -8,6 +8,6 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const same = new URL(e.request.url).origin === location.origin;
   // File của app: bỏ qua bộ nhớ đệm trình duyệt để luôn lấy bản mới nhất.
-  e.respondWith(fetch(same ? new Request(e.request, { cache: 'no-cache' }) : e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {}); return r; })
+  e.respondWith(fetch(same ? e.request.url : e.request, same ? { cache: 'no-cache' } : undefined).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {}); return r; })
     .catch(() => caches.match(e.request, { ignoreSearch: true })));
 });
