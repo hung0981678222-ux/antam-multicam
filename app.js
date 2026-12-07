@@ -155,9 +155,19 @@ const Cam = (() => {
         msg('Chưa thấy máy điều khiển. Trên máy quản trị: mở app, vào phòng, để màn hình sáng (không khoá máy, không thoát Safari).');
         later(3000);
       } else if (e.type === 'unavailable-id') { camId = rid(8); store.set('camid_' + room, camId); peer.destroy(); peer = null; setTimeout(connect, 1000); }
-      else { setConn('Mất mạng'); msg('Lỗi mạng: ' + e.type + '. Đang thử lại…'); later(4000); }
+      else {
+        setConn('Mất mạng'); msg('Lỗi mạng: ' + e.type + '. Đang thử lại…');
+        if (peer && (peer.destroyed || peer.disconnected)) { clearTimeout(retry); try { peer.destroy(); } catch {} peer = null; setTimeout(connect, 3000); }
+        else later(4000);
+      }
     });
-    peer.on('disconnected', () => { setConn('Mất mạng'); setTimeout(() => { try { peer.reconnect(); } catch {} }, 2000); });
+    const me = peer;
+    peer.on('disconnected', () => {
+      if (me !== peer || me.destroyed) return;
+      setConn('Mất mạng');
+      setTimeout(() => { if (me === peer && !me.destroyed) try { me.reconnect(); } catch {} }, 1500);
+      setTimeout(() => { if (me === peer && (me.disconnected || me.destroyed)) { try { me.destroy(); } catch {} peer = null; connect(); } }, 8000);
+    });
   }
   function tryConn() {
     clearTimeout(retry);
@@ -343,12 +353,31 @@ const Ctl = (() => {
       call.on('close', () => { const v = liveEls.get(call.peer); if (v && v._call === call) { v.remove(); liveEls.delete(call.peer); } });
       call.on('error', () => {});
     });
+    const me = peer;
     peer.on('error', e => {
-      if (e.type === 'unavailable-id') { net('Có máy quản trị khác đang điều khiển'); peer.destroy(); setTimeout(startPeer, 5000); }
-      else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại'); }
+      if (me !== peer) return;
+      if (e.type === 'unavailable-id') { net('Có máy quản trị khác đang mở link này (tab khác?) – thử lại…'); restartPeer(5000); }
+      else if (e.type !== 'peer-unavailable') { net('Mất mạng – đang nối lại (' + e.type + ')'); restartPeer(3000); }
     });
-    peer.on('disconnected', () => { net('Mất mạng – đang nối lại'); setTimeout(() => { try { peer.reconnect(); } catch {} }, 2000); });
+    peer.on('disconnected', () => {
+      if (me !== peer || me.destroyed) return;
+      net('Mất mạng – đang nối lại');
+      setTimeout(() => { if (me === peer && !me.destroyed) try { me.reconnect(); } catch {} }, 1500);
+      // Nối lại kiểu nhẹ không được thì tạo kết nối mới hoàn toàn.
+      setTimeout(() => { if (me === peer && (me.disconnected || me.destroyed)) restartPeer(0); }, 8000);
+    });
   }
+  let restartT = null;
+  function restartPeer(ms) {
+    clearTimeout(restartT);
+    restartT = setTimeout(() => {
+      try { peer && peer.destroy(); } catch {}
+      peer = null; startPeer();
+    }, ms);
+  }
+  // Có mạng lại / mở lại tab → kiểm tra và nối lại ngay.
+  addEventListener('online', () => { if (peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && peer && (peer.disconnected || peer.destroyed)) restartPeer(0); });
 
   function onConn(c) {
     const id = c.peer;
