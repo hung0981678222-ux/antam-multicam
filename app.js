@@ -60,11 +60,12 @@ const Home = {
       `<div class="room"><b>Phòng ${esc(r.room.toUpperCase())}</b><a class="btn pri" href="#admin/${r.room}/${r.key}">Mở điều khiển</a></div>`).join('') : '';
   },
 };
-$('#newroom').onclick = () => {
+function newRoom() {
   const room = rid(6), key = rid(20);
   const rooms = store.get('rooms', []); rooms.unshift({ room, key, created: Date.now() }); store.set('rooms', rooms);
   location.hash = `admin/${room}/${key}`;
-};
+}
+$('#newroom').onclick = newRoom;
 
 // ================= MÁY QUAY =================
 const Cam = (() => {
@@ -380,7 +381,7 @@ const Ctl = (() => {
     const b = $('#k-net'); b.className = 'badge bad';
     b.textContent = 'Link quản trị phòng này đang mở ở máy khác – chạm để thử lại';
     b.onclick = () => { b.onclick = null; yielded = false; takeTries = 0; net('Đang thử lại…'); startPeer(); };
-    alert('Phòng này đang được điều khiển ở một máy/tab khác (bản app cũ nên không tự nhường được).\n\nCách sửa:\n1) Đóng link quản trị trên máy/tab đó (iPhone, iPad, Chrome/Safari/Cốc Cốc khác), rồi chạm vào dòng chữ đỏ để thử lại.\nHOẶC\n2) ⚙ Cài đặt → Rời phòng → Tạo phòng quay mới, rồi cho máy quay quét mã QR mới.');
+    if (confirm('Phòng này đang được điều khiển ở một máy/tab khác chạy bản app cũ, nên không lấy quyền được.\n\nBấm OK để TẠO PHÒNG MỚI ngay (rồi cho máy quay quét mã QR mới).\nBấm Huỷ nếu anh muốn tự đóng link ở máy kia rồi chạm dòng chữ đỏ để thử lại.')) newRoom();
   }
   function takeover() {
     const tmp = new Peer(PEER_OPTS);
@@ -682,6 +683,7 @@ function route() {
   if (typeof Peer === 'undefined') { document.body.innerHTML = '<p style="padding:20px">Lần đầu mở app cần có mạng để tải. Kiểm tra 4G/Wi-Fi rồi mở lại.</p>'; return; }
   if (mode === 'cam' && room && secret) return Cam.setup(room, secret);
   if (mode === 'admin' && room && secret) return Ctl.open(room, secret);
+  if (mode === 'home') return Home.show();
   // Mở app từ màn hình chính (không có link) → vào lại đúng phòng/vai trò lần trước.
   const last = store.get('last');
   if (last && /^(cam|admin)\/\w+\/\w+$/.test(last)) { location.replace('#' + last); return; }
